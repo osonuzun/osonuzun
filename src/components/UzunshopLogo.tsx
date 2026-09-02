@@ -15,8 +15,8 @@ export const UzunshopLogo: React.FC<UzunshopLogoProps> = ({
 }) => {
   return (
     <img
-      src="/logo.svg"
-      alt="Uzunshop"
+      src="/logo4.svg"
+      alt="OsonUzun"
       width={size}
       height={size}
       className={className}

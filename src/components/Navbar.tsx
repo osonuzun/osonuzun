@@ -83,7 +83,7 @@ const Navbar: React.FC<NavbarProps> = ({
             <div className="navbar-logo-icon" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '38px', height: '38px', borderRadius: '10px', padding: '2px', background: 'rgba(2, 132, 199, 0.08)' }}>
               <UzunshopLogo size={34} />
             </div>
-            <span className="navbar-logo-text">UZUNSHOP</span>
+            <span className="navbar-logo-text">OsonUzun</span>
           </div>
 
           {/* Search */}

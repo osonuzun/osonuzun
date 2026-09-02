@@ -4397,7 +4397,7 @@ const AdminPage: React.FC = () => {
             <UzunshopLogo size={34} />
           </div>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div className="navbar-logo-text" style={{ fontSize: 15, fontWeight: 900 }}>UZUNSHOP</div>
+            <div className="navbar-logo-text" style={{ fontSize: 15, fontWeight: 900 }}>OsonUzun</div>
             <div style={{ fontSize: 11, color: 'var(--primary)', fontWeight: 600, marginTop: -2 }}>Admin Panel</div>
           </div>
           <button
@@ -5651,7 +5651,7 @@ const AdminPage: React.FC = () => {
                         required
                         value={bannerTitle}
                         onChange={(e) => setBannerTitle(e.target.value)}
-                        placeholder="masalan: UZUNSHOP bilan tezkor elatish"
+                        placeholder="masalan: OsonUzun bilan tezkor yetkazish"
                         className="input-field"
                         style={{ width: '100%', padding: '10px 12px', background: '#1e293b', border: '1px solid #334155', color: '#fff', borderRadius: 10 }}
                       />

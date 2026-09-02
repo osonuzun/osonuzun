@@ -73,7 +73,7 @@ const CourierLoginPage: React.FC = () => {
           }}>
             <UzunshopLogo size={60} />
           </div>
-          <div className="navbar-logo-text" style={{ fontSize: 24, display: 'block', marginBottom: 4, fontWeight: 900 }}>UZUNSHOP</div>
+          <div className="navbar-logo-text" style={{ fontSize: 24, display: 'block', marginBottom: 4, fontWeight: 900 }}>OsonUzun</div>
           <p style={{ color: 'var(--text-muted)', fontSize: 14 }}>Kuryer portali</p>
         </div>
 

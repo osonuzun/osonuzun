@@ -1,6 +1,6 @@
 {
-  "name": "OSONUZUN",
-  "description": "Mahsulot va buyurtmalarni tez va qulay yetkazib berish xizmati platformasi.",
+  "name": "OsonUzun",
+  "description": "OsonUzun - Mahsulot va buyurtmalarni tez va qulay yetkazib berish xizmati platformasi.",
   "requestFramePermissions": [
     "geolocation"
   ],

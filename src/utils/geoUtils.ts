@@ -107,6 +107,30 @@ export interface CityPreset {
 
 export const UZBEKISTAN_CITY_PRESETS: CityPreset[] = [
   {
+    id: 'uzun',
+    name: 'Uzun tumani (Surxondaryo)',
+    center: { lat: 38.3075, lng: 67.9250 },
+    defaultZoom: 13,
+    starterPolygon: [
+      { lat: 38.3500, lng: 67.8700 },
+      { lat: 38.3550, lng: 67.9800 },
+      { lat: 38.2600, lng: 67.9850 },
+      { lat: 38.2550, lng: 67.8750 }
+    ]
+  },
+  {
+    id: 'denov',
+    name: 'Denov shahri / tumani',
+    center: { lat: 38.2769, lng: 67.8989 },
+    defaultZoom: 13,
+    starterPolygon: [
+      { lat: 38.3200, lng: 67.8400 },
+      { lat: 38.3250, lng: 67.9500 },
+      { lat: 38.2300, lng: 67.9550 },
+      { lat: 38.2250, lng: 67.8450 }
+    ]
+  },
+  {
     id: 'samarkand',
     name: 'Samarqand shahri',
     center: { lat: 39.6542, lng: 66.9597 },

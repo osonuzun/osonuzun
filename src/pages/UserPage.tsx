@@ -553,7 +553,7 @@ const UserPage: React.FC = () => {
             <div className="navbar-logo-icon" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '38px', height: '38px', borderRadius: '10px', padding: '2px', background: 'rgba(2, 132, 199, 0.08)' }}>
               <UzunshopLogo size={34} />
             </div>
-            <span className="navbar-logo-text">UZUNSHOP</span>
+            <span className="navbar-logo-text">OsonUzun</span>
           </div>
 
           {/* Actions */}
@@ -1388,7 +1388,7 @@ const UserPage: React.FC = () => {
                     </div>
                   ) : (
                     <div style={{ height: 100, width: '100%', background: 'var(--primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'white', fontSize: 24, fontWeight: 700 }}>
-                      {store ? store.name : 'UZUNSHOP'}
+                      {store ? store.name : 'OsonUzun'}
                     </div>
                   )}
                   

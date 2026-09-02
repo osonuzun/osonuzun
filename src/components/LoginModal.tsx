@@ -381,7 +381,7 @@ const LoginModal: React.FC<LoginModalProps> = ({ onClose, onOpenRegister }) => {
           <div className="navbar-logo-icon" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '38px', height: '38px', borderRadius: '10px', padding: '2px', background: 'rgba(2, 132, 199, 0.08)' }}>
             <UzunshopLogo size={34} />
           </div>
-          <span className="navbar-logo-text" style={{ fontSize: 18, fontWeight: 900 }}>UZUNSHOP</span>
+          <span className="navbar-logo-text" style={{ fontSize: 18, fontWeight: 900 }}>OsonUzun</span>
         </div>
         <h2 className="modal-title">Kirish</h2>
         <p className="modal-subtitle">Hisobingizga kiring va buyurtma bering</p>

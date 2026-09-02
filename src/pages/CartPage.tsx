@@ -938,8 +938,10 @@ const CartPage: React.FC = () => {
       setOrderPlaced(true);
       toast.success('Buyurtmangiz muvaffaqiyatli qabul qilindi! 🎉');
     } catch (err: any) {
+      console.error('Order placement error details:', err);
       toast.dismiss('receipt');
-      toast.error('Buyurtma berishda xatolik yuz berdi');
+      const errDetail = err?.message || 'Buyurtma berishda xatolik yuz berdi';
+      toast.error(`Buyurtma berishda xatolik yuz berdi: ${errDetail}`);
     } finally {
       setSubmitting(false);
     }

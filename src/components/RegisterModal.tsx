@@ -185,7 +185,7 @@ const RegisterModal: React.FC<RegisterModalProps> = ({ onClose, onOpenLogin }) =
           <div className="navbar-logo-icon" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '38px', height: '38px', borderRadius: '10px', padding: '2px', background: 'rgba(2, 132, 199, 0.08)' }}>
             <UzunshopLogo size={34} />
           </div>
-          <span className="navbar-logo-text" style={{ fontSize: 18, fontWeight: 900 }}>UZUNSHOP</span>
+          <span className="navbar-logo-text" style={{ fontSize: 18, fontWeight: 900 }}>OsonUzun</span>
         </div>
         <h2 className="modal-title" style={{ fontSize: 22, fontWeight: 800 }}>Ro'yxatdan o'ting</h2>
         <p className="modal-subtitle" style={{ fontSize: 13, color: '#64748b', marginBottom: 20 }}>

@@ -5,9 +5,9 @@
  */
 
 export const TELEGRAM_CONFIG = {
-  BOT_TOKEN: '8952030171:AAEQhVPc5tHSA5f0zYr7RUy2wK9wQndPUIA',
+  BOT_TOKEN: '8741973651:AAH0sj9sQRhMxLjvgci8KxAbWwDtik-J6AI',
   CHAT_ID: '-1003995967445',
-  BOT_USERNAME: 'Uzun_Shop_bot',
+  BOT_USERNAME: 'OUpostbot',
 };
 
 export interface TelegramOrderPayload {

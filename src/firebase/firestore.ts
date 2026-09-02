@@ -60,6 +60,28 @@ export const cleanForInsert = (data: Record<string, any>): Record<string, any> =
   return result;
 };
 
+// Deep sanitize objects and arrays for Firestore (removes undefined fields at all nesting levels)
+export const cleanDeep = (obj: any): any => {
+  if (obj === null || obj === undefined) return null;
+  if (typeof obj !== 'object') return obj;
+  if (obj instanceof Date) return obj;
+  if (Array.isArray(obj)) {
+    return obj.map(item => cleanDeep(item));
+  }
+  // Check for Firestore FieldValue objects (like serverTimestamp, deleteField, increment)
+  if (obj.constructor && obj.constructor.name === 'FieldValue') {
+    return obj;
+  }
+  const res: Record<string, any> = {};
+  for (const key of Object.keys(obj)) {
+    const val = obj[key];
+    if (val !== undefined) {
+      res[key] = cleanDeep(val);
+    }
+  }
+  return res;
+};
+
 // Helper to safely parse dates / firestore timestamps / ISO strings / numbers / objects
 export const toSafeDate = (val: any): Date | undefined => {
   if (!val) return undefined;
@@ -1052,13 +1074,21 @@ export const createOrder = async (order: Omit<Order, 'createdAt'> & { id?: strin
 
   const finalStoreName = resolvedStoreName || order.storeName || (order.items && order.items[0]?.storeName) || "Do'kon";
 
-  const docRef = doc(db, 'orders', customId);
-  await setDoc(docRef, {
+  const cleanOrderPayload = cleanDeep({
     ...order,
     id: customId,
     storeName: finalStoreName,
+    totalPrice: Number(order.totalPrice) || 0,
+    totalAmount: Number(order.totalPrice) || Number((order as any).totalAmount) || 0,
+    deliveryFee: Number(order.deliveryFee) || 0,
+    items: Array.isArray(order.items) ? order.items : [],
+    status: order.status || 'pending',
+    paymentMethod: order.paymentMethod || 'cash',
     createdAt: serverTimestamp()
   });
+
+  const docRef = doc(db, 'orders', customId);
+  await setDoc(docRef, cleanOrderPayload);
 
   // Automatically trigger privacy-safe Telegram group notification
   try {
@@ -1155,31 +1185,15 @@ export const getRecentOrders = async (days: number): Promise<Order[]> => {
   const cutoffDate = getCalendarWindowStartDate(days);
   const cutoffTime = cutoffDate.getTime();
   try {
-    const q = query(
-      collection(db, 'orders'),
-      where('createdAt', '>=', cutoffDate)
-    );
-    const snapshot = await getDocs(q);
-    const orders = snapshot.docs.map(d => {
-      const data = d.data();
-      return {
-        id: d.id,
-        ...data,
-        createdAt: toSafeDate(data.createdAt),
-        acceptedAt: toSafeDate(data.acceptedAt),
-        deliveredAt: toSafeDate(data.deliveredAt),
-      };
-    }) as Order[];
-    orders.sort((a, b) => ((toSafeDate(b.createdAt)?.getTime()) ?? 0) - ((toSafeDate(a.createdAt)?.getTime()) ?? 0));
-    return orders;
-  } catch (err) {
-    console.warn(`getRecentOrders (${days} days) warning:`, err);
     const all = await getOrders();
     return all.filter(o => {
-      const time = toSafeDate(o.createdAt)?.getTime() || 0;
+      const time = toSafeDate(o.createdAt)?.getTime() || Date.now();
       const isActive = o.status !== 'delivered' && o.status !== 'cancelled' && o.status !== 'purged';
       return isActive || time >= cutoffTime;
     });
+  } catch (err) {
+    console.warn(`getRecentOrders (${days} days) warning:`, err);
+    return [];
   }
 };
 
@@ -1191,7 +1205,7 @@ export const subscribeAllOrders = (callback: (orders: Order[]) => void) => {
       return {
         id: d.id,
         ...data,
-        createdAt: toSafeDate(data.createdAt),
+        createdAt: toSafeDate(data.createdAt) || new Date(),
         acceptedAt: toSafeDate(data.acceptedAt),
         deliveredAt: toSafeDate(data.deliveredAt),
       };
@@ -1208,10 +1222,7 @@ export const subscribeRecentOrders = (days: number, callback: (orders: Order[]) 
   const cutoffDate = getCalendarWindowStartDate(days);
   const cutoffTime = cutoffDate.getTime();
   
-  const q = query(
-    collection(db, 'orders'),
-    where('createdAt', '>=', cutoffDate)
-  );
+  const q = query(collection(db, 'orders'));
 
   return onSnapshot(q, (snapshot) => {
     const orders = snapshot.docs.map(d => {
@@ -1219,25 +1230,23 @@ export const subscribeRecentOrders = (days: number, callback: (orders: Order[]) 
       return {
         id: d.id,
         ...data,
-        createdAt: toSafeDate(data.createdAt),
+        createdAt: toSafeDate(data.createdAt) || new Date(),
         acceptedAt: toSafeDate(data.acceptedAt),
         deliveredAt: toSafeDate(data.deliveredAt),
       };
     }) as Order[];
 
     orders.sort((a, b) => ((toSafeDate(b.createdAt)?.getTime()) ?? 0) - ((toSafeDate(a.createdAt)?.getTime()) ?? 0));
-    callback(orders);
+    
+    const filtered = orders.filter(o => {
+      const time = toSafeDate(o.createdAt)?.getTime() || Date.now();
+      const isActive = o.status !== 'delivered' && o.status !== 'cancelled' && o.status !== 'purged';
+      return isActive || time >= cutoffTime;
+    });
+
+    callback(filtered);
   }, (err) => {
     console.warn(`Recent ${days}-day orders subscription warning:`, err);
-    // Fallback to all orders subscription if range query fails on legacy dates
-    return subscribeAllOrders((all) => {
-      const filtered = all.filter(o => {
-        const time = toSafeDate(o.createdAt)?.getTime() || 0;
-        const isActive = o.status !== 'delivered' && o.status !== 'cancelled' && o.status !== 'purged';
-        return isActive || time >= cutoffTime;
-      });
-      callback(filtered);
-    });
   });
 };
 
@@ -1807,19 +1816,17 @@ export const updateAdminSettings = async (settings: Partial<AdminSettings>): Pro
 // ============ SERVICE SYSTEM & MAP BOUNDARY (SERVIS TIZIMI VA XARITASI) ============
 export const DEFAULT_SERVICE_BOUNDARY: ServiceBoundaryConfig = {
   name: 'Xizmat ko\'rsatish hududi',
-  city: 'Samarqand shahri',
-  enabled: true,
-  center: { lat: 39.6542, lng: 66.9597 },
+  city: 'Uzun tumani',
+  enabled: false,
+  center: { lat: 38.3075, lng: 67.9250 },
   zoom: 13,
   polygon: [
-    { lat: 39.6950, lng: 66.9050 },
-    { lat: 39.7020, lng: 66.9850 },
-    { lat: 39.6700, lng: 67.0300 },
-    { lat: 39.6200, lng: 67.0250 },
-    { lat: 39.6050, lng: 66.9500 },
-    { lat: 39.6350, lng: 66.8900 }
+    { lat: 38.3500, lng: 67.8700 },
+    { lat: 38.3550, lng: 67.9800 },
+    { lat: 38.2600, lng: 67.9850 },
+    { lat: 38.2550, lng: 67.8750 }
   ],
-  notes: 'Do\'konlar va kuryerlar xizmat ko\'rsatadigan egri chiziqli chegara maydoni'
+  notes: 'Do\'konlar va kuryerlar xizmat ko\'rsatadigan chegara maydoni'
 };
 
 export const getServiceBoundary = async (): Promise<ServiceBoundaryConfig> => {
@@ -1947,7 +1954,7 @@ export const defaultBannersData: Omit<BannerItem, 'id'>[] = [
   {
     type: 'reklama',
     tag: 'Reklama 1',
-    title: 'UZUNSHOP bilan tezkor yetkazib berish',
+    title: 'OsonUzun bilan tezkor yetkazib berish',
     caption: 'Shaharning istalgan nuqtasiga 30 daqiqada sifatli yetkazamiz',
     image: 'https://images.unsplash.com/photo-1504674900247-0877df9cc836?w=800&auto=format&fit=crop&q=80',
     detailImage: 'https://images.unsplash.com/photo-1504674900247-0877df9cc836?w=1200&auto=format&fit=crop&q=80',

@@ -398,7 +398,7 @@ const HomePage: React.FC = () => {
                     </div>
                   ) : (
                     <div style={{ height: 100, width: '100%', background: 'var(--primary)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'white', fontSize: 24, fontWeight: 700 }}>
-                      {store ? store.name : 'UZUNSHOP'}
+                      {store ? store.name : 'OsonUzun'}
                     </div>
                   )}
                   

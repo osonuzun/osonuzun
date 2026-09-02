@@ -1,7 +1,7 @@
-// Service Worker for UZUNSHOP PWA
+// Service Worker for OsonUzun PWA
 // Caching static assets, offline fallback & Push notifications
 
-const CACHE_NAME = 'uzunshop-pwa-v1';
+const CACHE_NAME = 'osonuzun-pwa-v2';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
