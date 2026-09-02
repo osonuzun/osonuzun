@@ -1,0 +1,7 @@
+User-agent: *
+Allow: /
+Disallow: /adminpage
+Disallow: /courierpage
+Disallow: /storepage
+
+Sitemap: /sitemap.xml

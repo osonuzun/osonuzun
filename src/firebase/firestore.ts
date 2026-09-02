@@ -1,0 +1,2289 @@
+import {
+  collection,
+  addDoc,
+  getDocs,
+  deleteDoc,
+  doc,
+  updateDoc,
+  query,
+  orderBy,
+  serverTimestamp,
+  Timestamp,
+  onSnapshot,
+  where,
+  setDoc,
+  getDoc,
+  increment,
+  writeBatch,
+  limit,
+  startAfter,
+  deleteField,
+  QueryDocumentSnapshot,
+  DocumentData
+} from 'firebase/firestore';
+import { db } from './config';
+import { Product, CourierUser, Order, Store, CartItem, Message, Chat, Category, AdminSettings, SubAdmin, UserProfile, BannerItem, ServiceBoundaryConfig, LatLngPoint } from '../types';
+import { generateCustomOrderId } from '../utils/orderUtils';
+import { formatUzPhone } from '../utils/validators';
+import { UZBEKISTAN_CITY_PRESETS } from '../utils/geoUtils';
+import { sendTelegramNewOrderAlert, deleteTelegramOrderAlert, TELEGRAM_CONFIG } from '../services/telegramBot';
+
+export type { UserProfile };
+
+// Helper to sanitize objects for Firestore updates/merges (removes undefined or maps to deleteField)
+export const cleanForUpdate = (data: Record<string, any>): Record<string, any> => {
+  const result: Record<string, any> = {};
+  for (const key in data) {
+    if (Object.prototype.hasOwnProperty.call(data, key)) {
+      const val = data[key];
+      if (val === undefined) {
+        result[key] = deleteField();
+      } else {
+        result[key] = val;
+      }
+    }
+  }
+  return result;
+};
+
+// Helper to sanitize objects for Firestore inserts (removes undefined fields)
+export const cleanForInsert = (data: Record<string, any>): Record<string, any> => {
+  const result: Record<string, any> = {};
+  for (const key in data) {
+    if (Object.prototype.hasOwnProperty.call(data, key)) {
+      const val = data[key];
+      if (val !== undefined) {
+        result[key] = val;
+      }
+    }
+  }
+  return result;
+};
+
+// Helper to safely parse dates / firestore timestamps / ISO strings / numbers / objects
+export const toSafeDate = (val: any): Date | undefined => {
+  if (!val) return undefined;
+  if (typeof val?.toDate === 'function') {
+    try {
+      const res = val.toDate();
+      if (res instanceof Date && !isNaN(res.getTime())) return res;
+    } catch {
+      // ignore
+    }
+  }
+  if (val instanceof Date) return isNaN(val.getTime()) ? undefined : val;
+  if (typeof val === 'number') {
+    const d = new Date(val);
+    return isNaN(d.getTime()) ? undefined : d;
+  }
+  if (typeof val === 'string') {
+    const d = new Date(val);
+    return isNaN(d.getTime()) ? undefined : d;
+  }
+  if (typeof val === 'object' && ('seconds' in val || '_seconds' in val)) {
+    const sec = Number(val.seconds ?? val._seconds);
+    const nanosec = Number(val.nanoseconds ?? val._nanoseconds ?? 0);
+    const d = new Date(sec * 1000 + nanosec / 1000000);
+    return isNaN(d.getTime()) ? undefined : d;
+  }
+  return undefined;
+};
+
+// Helper to keep local storage user profiles list in sync
+const getLocalCustomerProfiles = (): UserProfile[] => {
+  try {
+    return JSON.parse(localStorage.getItem('customerProfiles') || '[]');
+  } catch {
+    return [];
+  }
+};
+
+const setLocalCustomerProfiles = (profiles: UserProfile[]) => {
+  try {
+    localStorage.setItem('customerProfiles', JSON.stringify(profiles));
+    // also sync registered phones
+    const phones = profiles.map(p => p.cleanPhone).filter(Boolean);
+    localStorage.setItem('registeredPhones', JSON.stringify(phones));
+  } catch (err) {
+    console.error("Local storage sync error:", err);
+  }
+};
+
+// ============ INITIAL ADMIN USERS & ROLES ============
+export const INITIAL_ADMIN_EMAILS = [
+  'osonuzun@gmail.com',
+  'admin@gmail.com',
+  'azizbekf19@gmail.com',
+];
+
+export const INITIAL_ADMIN_USERNAMES = [
+  'osonuzun',
+  'admin',
+  'min1',
+  'min2',
+  'osonuzun@gmail.com',
+  'admin@gmail.com',
+  'azizbekf19@gmail.com',
+];
+
+export const isInitialAdmin = (emailOrUsername?: string | null): boolean => {
+  if (!emailOrUsername) return false;
+  const normalized = emailOrUsername.trim().toLowerCase();
+  return INITIAL_ADMIN_USERNAMES.includes(normalized) || INITIAL_ADMIN_EMAILS.includes(normalized);
+};
+
+// Ensure admin user document exists in Firestore `users` collection with role: "admin"
+export const ensureAdminUserDoc = async (uid: string, email: string, displayName?: string): Promise<void> => {
+  try {
+    const userDocRef = doc(db, 'users', uid);
+    const docSnap = await getDoc(userDocRef);
+
+    if (docSnap.exists()) {
+      const data = docSnap.data();
+      if (data.role !== 'admin') {
+        await updateDoc(userDocRef, { role: 'admin', updatedAt: serverTimestamp() });
+      }
+    } else {
+      await setDoc(userDocRef, {
+        uid,
+        email: email.toLowerCase(),
+        firstName: displayName || 'Admin',
+        lastName: '',
+        role: 'admin',
+        isBlocked: false,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    console.error("Error ensuring admin user document in Firestore:", err);
+  }
+};
+
+// Check if user has role == 'admin' in Firestore users collection
+export const checkIsAdmin = async (uid: string, email?: string | null): Promise<boolean> => {
+  if (email && isInitialAdmin(email)) {
+    await ensureAdminUserDoc(uid, email);
+    return true;
+  }
+
+  try {
+    const userDocRef = doc(db, 'users', uid);
+    const docSnap = await getDoc(userDocRef);
+    if (docSnap.exists()) {
+      const data = docSnap.data();
+      if (data.role === 'admin') return true;
+      if (data.email && isInitialAdmin(data.email)) {
+        await updateDoc(userDocRef, { role: 'admin' });
+        return true;
+      }
+    }
+  } catch (err) {
+    console.error("Error checking admin role in Firestore:", err);
+  }
+
+  return false;
+};
+
+// Helper to check if a user profile/phone was deleted by Admin
+export const isUserDeleted = async (_uidOrPhoneOrEmail: string): Promise<boolean> => {
+  return false;
+};
+
+// Sync/Ensure user document on login or registration
+export const ensureUserDocOnAuth = async (
+  user: { uid: string; email: string | null; displayName?: string | null },
+  extraData?: Partial<UserProfile>
+): Promise<UserProfile> => {
+  const email = user.email || `${user.uid}@online-market.uz`;
+  const cleanPhone = extraData?.cleanPhone || '';
+
+  const isAdmin = isInitialAdmin(email) || extraData?.role === 'admin';
+  const role = isAdmin ? 'admin' : (extraData?.role || 'user');
+
+  try {
+    const userDocRef = doc(db, 'users', user.uid);
+    const docSnap = await getDoc(userDocRef);
+
+    if (docSnap.exists()) {
+      const existingData = docSnap.data();
+      const updatedRole = isAdmin ? 'admin' : (existingData.role || role);
+      if (existingData.role !== updatedRole) {
+        await updateDoc(userDocRef, { role: updatedRole, updatedAt: serverTimestamp() });
+      }
+      return {
+        uid: user.uid,
+        firstName: existingData.firstName || user.displayName || 'Mijoz',
+        lastName: existingData.lastName || '',
+        phone: existingData.phone || '',
+        cleanPhone: existingData.cleanPhone || '',
+        email: existingData.email || email,
+        role: updatedRole,
+      } as UserProfile;
+    } else {
+      const newDoc: Partial<UserProfile> = {
+        uid: user.uid,
+        email: email.toLowerCase(),
+        firstName: extraData?.firstName || user.displayName || (isAdmin ? 'Admin' : 'Mijoz'),
+        lastName: extraData?.lastName || '',
+        phone: extraData?.phone || '',
+        cleanPhone: extraData?.cleanPhone || '',
+        role,
+        isBlocked: false,
+        forgotPasswordRequested: false,
+        ...extraData,
+      };
+
+      await setDoc(userDocRef, {
+        ...newDoc,
+        createdAt: serverTimestamp(),
+      });
+
+      return newDoc as UserProfile;
+    }
+  } catch (err) {
+    console.error("Error syncing user document on auth:", err);
+    return {
+      uid: user.uid,
+      email,
+      firstName: user.displayName || 'Foydalanuvchi',
+      lastName: '',
+      phone: '',
+      cleanPhone: '',
+      role,
+    } as UserProfile;
+  }
+};
+
+// ============ USER PROFILES ============
+export const saveUserProfile = async (profile: UserProfile) => {
+  try {
+    const isAdmin = isInitialAdmin(profile.email) || profile.role === 'admin';
+    const fullProfile: UserProfile = {
+      isBlocked: false,
+      forgotPasswordRequested: false,
+      role: isAdmin ? 'admin' : (profile.role || 'user'),
+      ...profile,
+      createdAt: new Date().toISOString()
+    };
+
+    // Save to Firestore
+    await setDoc(doc(db, 'users', profile.uid), {
+      ...fullProfile,
+      createdAt: serverTimestamp()
+    });
+
+    // Save to local storage
+    const current = getLocalCustomerProfiles();
+    const existingIdx = current.findIndex(p => p.uid === profile.uid || p.cleanPhone === profile.cleanPhone);
+    if (existingIdx >= 0) {
+      current[existingIdx] = fullProfile;
+    } else {
+      current.push(fullProfile);
+    }
+    setLocalCustomerProfiles(current);
+  } catch (err) {
+    console.error("Error saving user profile:", err);
+    // fallback to local storage
+    const current = getLocalCustomerProfiles();
+    const existingIdx = current.findIndex(p => p.uid === profile.uid || p.cleanPhone === profile.cleanPhone);
+    if (existingIdx >= 0) {
+      current[existingIdx] = { ...profile, isBlocked: false, forgotPasswordRequested: false };
+    } else {
+      current.push({ ...profile, isBlocked: false, forgotPasswordRequested: false });
+    }
+    setLocalCustomerProfiles(current);
+  }
+};
+
+export const isPhoneRegistered = async (phone: string, excludeUid?: string): Promise<boolean> => {
+  const cleanPhone = phone.replace(/\D/g, '');
+  if (!cleanPhone || cleanPhone.length < 9) return false;
+
+  const standard9 = cleanPhone.length >= 9 ? cleanPhone.slice(-9) : cleanPhone;
+  const standard12 = cleanPhone.length === 9 ? `998${cleanPhone}` : cleanPhone;
+
+  // 1. Check in all user profiles from DB & localStorage
+  try {
+    const allUsers = await getUserProfiles();
+    const isTaken = allUsers.some(u => {
+      if (excludeUid && u.uid === excludeUid) return false;
+      const uClean = (u.cleanPhone || u.phone || '').replace(/\D/g, '');
+      if (!uClean) return false;
+      return (
+        uClean === cleanPhone ||
+        uClean === standard12 ||
+        (uClean.length >= 9 && uClean.slice(-9) === standard9)
+      );
+    });
+    if (isTaken) return true;
+  } catch (err) {
+    console.error("Error checking phone in user profiles:", err);
+  }
+
+  // 2. Direct Firestore query fallback
+  try {
+    const q1 = query(collection(db, 'users'), where('cleanPhone', '==', cleanPhone));
+    const snap1 = await getDocs(q1);
+    const snap1Filtered = snap1.docs.filter(d => !excludeUid || d.id !== excludeUid);
+    if (snap1Filtered.length > 0) return true;
+
+    if (standard12 !== cleanPhone) {
+      const q2 = query(collection(db, 'users'), where('cleanPhone', '==', standard12));
+      const snap2 = await getDocs(q2);
+      const snap2Filtered = snap2.docs.filter(d => !excludeUid || d.id !== excludeUid);
+      if (snap2Filtered.length > 0) return true;
+    }
+  } catch (err) {
+    console.error("Error direct querying phone registration:", err);
+  }
+
+  return false;
+};
+
+export interface UserSyncReport {
+  totalUsers: number;
+  fixedCount: number;
+  deletedGhostsCount: number;
+  syncedToFirestoreCount: number;
+  details: string[];
+}
+
+export const syncAndCleanupUserProfiles = async (): Promise<UserSyncReport> => {
+  const report: UserSyncReport = {
+    totalUsers: 0,
+    fixedCount: 0,
+    deletedGhostsCount: 0,
+    syncedToFirestoreCount: 0,
+    details: []
+  };
+
+  try {
+    const q = query(collection(db, 'users'));
+    const snapshot = await getDocs(q);
+    const validFirestoreUsers: UserProfile[] = [];
+
+    for (const docSnap of snapshot.docs) {
+      const data = docSnap.data();
+      const docId = docSnap.id;
+
+      // 1. Detect orphaned / ghost record with no real identifying data
+      const hasName = !!(data.firstName || data.lastName);
+      const hasPhone = !!(data.phone || data.cleanPhone);
+      const hasEmail = !!(data.email);
+
+      if (!hasName && !hasPhone && !hasEmail) {
+        report.deletedGhostsCount++;
+        report.details.push(`O'chirilgan bo'sh/arvoh hujjat: ${docId}`);
+        await deleteDoc(doc(db, 'users', docId)).catch(e => console.warn("Ghost delete error:", e));
+        continue;
+      }
+
+      // Check if admin
+      const email = (data.email || '').trim().toLowerCase();
+      const userRole = data.role || (isInitialAdmin(email) ? 'admin' : 'user');
+      if (userRole === 'admin' || isInitialAdmin(email) || email === 'admin@admin.com') {
+        continue;
+      }
+
+      const normalizedProfile = normalizeUserProfileDoc(docId, data);
+      if (!normalizedProfile) continue;
+
+      // Check if doc was out of sync
+      const needsUpdate = (
+        data.cleanPhone !== normalizedProfile.cleanPhone ||
+        data.email !== normalizedProfile.email ||
+        data.phone !== normalizedProfile.phone ||
+        !data.password
+      );
+
+      if (needsUpdate) {
+        report.fixedCount++;
+        report.details.push(`To'g'rilangan mijoz: ${normalizedProfile.firstName} (${normalizedProfile.phone})`);
+        await setDoc(doc(db, 'users', docId), cleanForInsert(normalizedProfile), { merge: true }).catch(e => console.warn("Doc update err:", e));
+      }
+
+      validFirestoreUsers.push(normalizedProfile);
+    }
+
+    // 3. Check localStorage for any valid local user not in Firestore
+    const localUsers = getLocalCustomerProfiles();
+    for (const localU of localUsers) {
+      const localClean = (localU.cleanPhone || localU.phone || '').replace(/\D/g, '');
+      if (localClean && localU.firstName) {
+        const existsInFirestore = validFirestoreUsers.some(
+          fu => fu.uid === localU.uid || fu.cleanPhone === localClean || (fu.cleanPhone.length >= 9 && localClean.length >= 9 && fu.cleanPhone.slice(-9) === localClean.slice(-9))
+        );
+
+        if (!existsInFirestore) {
+          const newUid = localU.uid || `user_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const standard12 = localClean.length === 9 ? '998' + localClean : localClean;
+          const formatted = formatUzPhone(localU.phone || standard12);
+          const email = localU.email && localU.email.includes('@') ? localU.email : `${standard12}@online-market.uz`;
+          
+          const newProfile: UserProfile = {
+            uid: newUid,
+            firstName: localU.firstName,
+            lastName: localU.lastName || '',
+            phone: formatted,
+            cleanPhone: standard12,
+            email: email,
+            password: localU.password || '112233',
+            isBlocked: !!localU.isBlocked,
+            forgotPasswordRequested: !!localU.forgotPasswordRequested,
+            role: localU.role || 'user',
+            createdAt: new Date().toISOString(),
+          };
+
+          await setDoc(doc(db, 'users', newUid), cleanForInsert(newProfile), { merge: true }).catch(e => console.warn("Local sync err:", e));
+          validFirestoreUsers.push(newProfile);
+          report.syncedToFirestoreCount++;
+          report.details.push(`Tizimga yangi kiritilgan mijoz: ${newProfile.firstName} (${newProfile.phone})`);
+        }
+      }
+    }
+
+    // 4. Overwrite localStorage with clean consolidated list
+    setLocalCustomerProfiles(validFirestoreUsers);
+    const validPhones = validFirestoreUsers.map(u => u.cleanPhone).filter(Boolean);
+    localStorage.setItem('registeredPhones', JSON.stringify(validPhones));
+
+    report.totalUsers = validFirestoreUsers.length;
+    return report;
+  } catch (err) {
+    console.error("Error during syncAndCleanupUserProfiles:", err);
+    return report;
+  }
+};
+
+export const normalizeUserProfileDoc = (docId: string, data: any): UserProfile | null => {
+  if (!data) return null;
+  const rawClean = (data.cleanPhone || data.phone || '').replace(/\D/g, '');
+  const standard12 = rawClean.length === 9 ? '998' + rawClean : rawClean;
+  const formatted = formatUzPhone(data.phone || standard12);
+  let email = (data.email || '').trim().toLowerCase();
+  if (!email.includes('@admin.com') && !email.includes('@gmail.com') && standard12.length === 12) {
+    email = `${standard12}@online-market.uz`;
+  }
+
+  const userRole = data.role || (isInitialAdmin(email) ? 'admin' : 'user');
+  
+  // Do not include admin accounts in the customer profiles list
+  if (userRole === 'admin' || isInitialAdmin(email) || email === 'admin@admin.com') {
+    return null;
+  }
+
+  // Skip ghost / empty records with no identity
+  if (!data.firstName && !data.lastName && !data.phone && !data.cleanPhone) {
+    return null;
+  }
+
+  return {
+    uid: docId,
+    firstName: data.firstName || 'Mijoz',
+    lastName: data.lastName || '',
+    phone: formatted,
+    cleanPhone: standard12 || rawClean,
+    email: email,
+    password: data.password || '',
+    isBlocked: !!data.isBlocked,
+    forgotPasswordRequested: !!data.forgotPasswordRequested,
+    forgotPasswordDate: toSafeDate(data.forgotPasswordDate) || data.forgotPasswordDate || null,
+    oldFirstName: data.oldFirstName || '',
+    oldLastName: data.oldLastName || '',
+    oldPhone: data.oldPhone || '',
+    oldPassword: data.oldPassword || '',
+    hasPendingEdits: !!data.hasPendingEdits,
+    updatedAt: toSafeDate(data.updatedAt) || data.updatedAt || null,
+    createdAt: toSafeDate(data.createdAt) || data.createdAt || null,
+    role: 'user',
+  };
+};
+
+export const subscribeUserProfiles = (callback: (users: UserProfile[]) => void) => {
+  const q = query(collection(db, 'users'));
+  return onSnapshot(q, (snapshot) => {
+    const firestoreUsers: UserProfile[] = [];
+    snapshot.forEach(docSnap => {
+      const parsed = normalizeUserProfileDoc(docSnap.id, docSnap.data());
+      if (parsed) {
+        firestoreUsers.push(parsed);
+      }
+    });
+    setLocalCustomerProfiles(firestoreUsers);
+    callback(firestoreUsers);
+  }, (err) => {
+    console.error("Error subscribing to user profiles:", err);
+    callback(getLocalCustomerProfiles());
+  });
+};
+
+export const getUserProfiles = async (): Promise<UserProfile[]> => {
+  const firestoreUsers: UserProfile[] = [];
+  try {
+    const q = query(collection(db, 'users'));
+    const snapshot = await getDocs(q);
+    snapshot.forEach(docSnap => {
+      const parsed = normalizeUserProfileDoc(docSnap.id, docSnap.data());
+      if (parsed) {
+        firestoreUsers.push(parsed);
+      }
+    });
+    setLocalCustomerProfiles(firestoreUsers);
+    return firestoreUsers;
+  } catch (err) {
+    console.error("Error fetching user profiles from Firestore:", err);
+    return getLocalCustomerProfiles();
+  }
+};
+
+export const deleteUserProfile = async (uid: string, cleanPhone: string, _email?: string): Promise<void> => {
+  try {
+    if (uid) {
+      await deleteDoc(doc(db, 'users', uid));
+    }
+  } catch (err) {
+    console.error("Error deleting user profile from Firestore:", err);
+  }
+
+  // Delete from local storage & release phone number
+  const localUsers = getLocalCustomerProfiles().filter(u => u.uid !== uid && u.cleanPhone !== cleanPhone);
+  setLocalCustomerProfiles(localUsers);
+
+  // Clear registered phones
+  const storedPhones: string[] = JSON.parse(localStorage.getItem('registeredPhones') || '[]');
+  const updatedPhones = storedPhones.filter(p => p !== cleanPhone);
+  localStorage.setItem('registeredPhones', JSON.stringify(updatedPhones));
+
+  // Clean stale keys
+  localStorage.removeItem('deletedUserUids');
+  localStorage.removeItem('deletedUserPhones');
+};
+
+export const updateUserProfile = async (uid: string, updatedData: Partial<UserProfile>): Promise<void> => {
+  try {
+    if (uid) {
+      await updateDoc(doc(db, 'users', uid), cleanForUpdate(updatedData));
+    }
+  } catch (err) {
+    console.error("Error updating user profile in Firestore:", err);
+  }
+
+  // Update local storage
+  const localUsers = getLocalCustomerProfiles().map(u => {
+    if (u.uid === uid || (updatedData.cleanPhone && u.cleanPhone === updatedData.cleanPhone)) {
+      return { ...u, ...updatedData };
+    }
+    return u;
+  });
+  setLocalCustomerProfiles(localUsers);
+};
+
+export const toggleBlockUserProfile = async (uid: string, currentBlocked: boolean): Promise<boolean> => {
+  const nextBlockedState = !currentBlocked;
+  await updateUserProfile(uid, { isBlocked: nextBlockedState });
+  return nextBlockedState;
+};
+
+export const requestPasswordResetByPhone = async (phoneInput: string): Promise<{ success: boolean; message: string }> => {
+  const cleanPhone = phoneInput.replace(/\D/g, '');
+  if (!cleanPhone) {
+    return { success: false, message: "Telefon raqamini to'g'ri kiriting!" };
+  }
+
+  const allUsers = await getUserProfiles();
+  const foundUser = allUsers.find(u => u.cleanPhone === cleanPhone || (u.phone && u.phone.replace(/\D/g, '') === cleanPhone));
+
+  if (!foundUser) {
+    return { success: false, message: "Ushbu telefon raqam bo'yicha mijoz topilmadi!" };
+  }
+
+  await updateUserProfile(foundUser.uid, {
+    forgotPasswordRequested: true,
+    forgotPasswordDate: new Date().toISOString()
+  });
+
+  return { success: true, message: "Parol unutilgani haqida so'rov yuborildi. Tezada siz bilan bog'lanishadi!" };
+};
+
+export const resolvePasswordReset = async (uid: string): Promise<void> => {
+  await updateUserProfile(uid, { forgotPasswordRequested: false });
+};
+
+// ============ PRODUCTS ============
+export const defaultProductsList: Product[] = [];
+
+export const addProduct = async (product: Omit<Product, 'id' | 'createdAt'>) => {
+  const docRef = await addDoc(collection(db, 'products'), {
+    ...product,
+    createdAt: serverTimestamp()
+  });
+  return docRef.id;
+};
+
+// Optimized Store-Scoped Query: Fetches only products belonging to a specific store
+export const getProductsByStore = async (storeId: string, limitCount?: number): Promise<Product[]> => {
+  if (!storeId) return [];
+  try {
+    const constraints: any[] = [where('storeId', '==', storeId)];
+    if (limitCount && limitCount > 0) {
+      constraints.push(limit(limitCount));
+    }
+    const q = query(collection(db, 'products'), ...constraints);
+    const snapshot = await getDocs(q);
+    const dbProducts = snapshot.docs.map(doc => {
+      const data = doc.data();
+      return {
+        id: doc.id,
+        ...data,
+        createdAt: toSafeDate(data.createdAt)
+      };
+    }) as Product[];
+
+    dbProducts.sort((a, b) => {
+      const tA = toSafeDate(a.createdAt)?.getTime() || 0;
+      const tB = toSafeDate(b.createdAt)?.getTime() || 0;
+      return tB - tA;
+    });
+
+    return dbProducts;
+  } catch (err) {
+    console.error("Error fetching products by store:", err);
+    return [];
+  }
+};
+
+// Optimized Real-time Store Products Subscription
+export const subscribeProductsStore = (storeId: string, callback: (products: Product[]) => void) => {
+  if (!storeId) {
+    callback([]);
+    return () => {};
+  }
+  const q = query(collection(db, 'products'), where('storeId', '==', storeId));
+  return onSnapshot(q, (snapshot) => {
+    const dbProducts = snapshot.docs.map(doc => {
+      const data = doc.data();
+      return {
+        id: doc.id,
+        ...data,
+        createdAt: toSafeDate(data.createdAt)
+      };
+    }) as Product[];
+
+    dbProducts.sort((a, b) => {
+      const tA = toSafeDate(a.createdAt)?.getTime() || 0;
+      const tB = toSafeDate(b.createdAt)?.getTime() || 0;
+      return tB - tA;
+    });
+
+    callback(dbProducts);
+  }, (err) => {
+    console.error("Error subscribing to store products:", err);
+    callback([]);
+  });
+};
+
+// Paginated Products Query for Admin & Large Stores
+export interface PaginatedProductsResult {
+  products: Product[];
+  lastDoc: QueryDocumentSnapshot<DocumentData> | null;
+  hasMore: boolean;
+}
+
+export const getProductsPaginated = async (params: {
+  storeId?: string;
+  categoryId?: string;
+  pageSize?: number;
+  lastDocSnapshot?: QueryDocumentSnapshot<DocumentData> | null;
+}): Promise<PaginatedProductsResult> => {
+  const { storeId, categoryId, pageSize = 50, lastDocSnapshot } = params;
+  try {
+    const constraints: any[] = [];
+    if (storeId) {
+      constraints.push(where('storeId', '==', storeId));
+    }
+    if (categoryId && categoryId !== 'all' && categoryId !== 'hammasi') {
+      constraints.push(where('categoryId', '==', categoryId));
+    }
+    
+    constraints.push(limit(pageSize + 1)); // Fetch 1 extra to check hasMore
+
+    if (lastDocSnapshot) {
+      constraints.push(startAfter(lastDocSnapshot));
+    }
+
+    const q = query(collection(db, 'products'), ...constraints);
+    const snapshot = await getDocs(q);
+    
+    const docs = snapshot.docs;
+    const hasMore = docs.length > pageSize;
+    const resultDocs = hasMore ? docs.slice(0, pageSize) : docs;
+    const lastDoc = resultDocs.length > 0 ? resultDocs[resultDocs.length - 1] : null;
+
+    const products = resultDocs.map(doc => ({
+      id: doc.id,
+      ...doc.data(),
+      createdAt: toSafeDate(doc.data().createdAt)
+    })) as Product[];
+
+    return {
+      products,
+      lastDoc,
+      hasMore
+    };
+  } catch (err) {
+    console.error("Error fetching paginated products:", err);
+    return {
+      products: [],
+      lastDoc: null,
+      hasMore: false
+    };
+  }
+};
+
+// Batch Import Products using Firestore writeBatch (chunked in 450 items to stay safely below 500 limit)
+export const batchImportProducts = async (
+  storeId: string,
+  items: Array<Omit<Product, 'id' | 'createdAt'> & { id?: string }>,
+  onProgress?: (progress: number, total: number) => void
+): Promise<{ added: number; updated: number }> => {
+  if (!storeId || items.length === 0) return { added: 0, updated: 0 };
+
+  const CHUNK_SIZE = 400;
+  let addedCount = 0;
+  let updatedCount = 0;
+
+  for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+    const chunk = items.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+
+    for (const item of chunk) {
+      if (item.id) {
+        // Update existing document
+        const ref = doc(db, 'products', item.id);
+        const { id, ...dataToSave } = item;
+        batch.set(ref, {
+          ...dataToSave,
+          storeId,
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+        updatedCount++;
+      } else {
+        // Create new document reference
+        const ref = doc(collection(db, 'products'));
+        const { id, ...dataToSave } = item;
+        batch.set(ref, {
+          ...dataToSave,
+          storeId,
+          createdAt: serverTimestamp()
+        });
+        addedCount++;
+      }
+    }
+
+    await batch.commit();
+    if (onProgress) {
+      onProgress(Math.min(i + chunk.length, items.length), items.length);
+    }
+  }
+
+  return { added: addedCount, updated: updatedCount };
+};
+
+export const getProducts = async (limitCount?: number): Promise<Product[]> => {
+  try {
+    const constraints: any[] = [];
+    if (limitCount && limitCount > 0) {
+      constraints.push(limit(limitCount));
+    }
+    const q = constraints.length > 0 ? query(collection(db, 'products'), ...constraints) : collection(db, 'products');
+    const snapshot = await getDocs(q);
+    const dbProducts = snapshot.docs.map(doc => {
+      const data = doc.data();
+      return {
+        id: doc.id,
+        ...data,
+        createdAt: toSafeDate(data.createdAt)
+      };
+    }) as Product[];
+
+    // Sort in memory by createdAt desc
+    dbProducts.sort((a, b) => {
+      const tA = toSafeDate(a.createdAt)?.getTime() || 0;
+      const tB = toSafeDate(b.createdAt)?.getTime() || 0;
+      return tB - tA;
+    });
+
+    const combined = [...dbProducts];
+    defaultProductsList.forEach(dp => {
+      if (!combined.some(p => p.id === dp.id || p.name.toLowerCase() === dp.name.toLowerCase())) {
+        combined.push(dp);
+      }
+    });
+
+    let deletedStores: string[] = [];
+    try {
+      deletedStores = JSON.parse(localStorage.getItem('deletedStoreIds') || '[]');
+    } catch {
+      deletedStores = [];
+    }
+
+    return combined.filter(p => !p.storeId || !deletedStores.includes(p.storeId));
+  } catch (err) {
+    console.error("Error fetching products:", err);
+    return defaultProductsList;
+  }
+};
+
+export const deleteProduct = async (productId: string) => {
+  await deleteDoc(doc(db, 'products', productId));
+};
+
+export const updateProduct = async (productId: string, data: Partial<Product>) => {
+  try {
+    const docRef = doc(db, 'products', productId);
+    const cleanData: Record<string, any> = {};
+    Object.entries(data).forEach(([key, val]) => {
+      if (val !== undefined) {
+        cleanData[key] = val;
+      }
+    });
+    await setDoc(docRef, cleanData, { merge: true });
+  } catch (err) {
+    console.error("Error updating product in Firestore:", err);
+    throw err;
+  }
+};
+
+// ============ COURIER USERS ============
+export const addCourierUser = async (user: Omit<CourierUser, 'id' | 'createdAt'>) => {
+  const docRef = await addDoc(collection(db, 'courierUsers'), {
+    ...user,
+    createdAt: serverTimestamp()
+  });
+  return docRef.id;
+};
+
+export const getCourierUsers = async (): Promise<CourierUser[]> => {
+  const q = query(collection(db, 'courierUsers'), orderBy('createdAt', 'desc'));
+  const snapshot = await getDocs(q);
+  return snapshot.docs.map(doc => ({
+    id: doc.id,
+    ...doc.data(),
+    createdAt: toSafeDate(doc.data().createdAt)
+  })) as CourierUser[];
+};
+
+export const deleteCourierUser = async (userId: string) => {
+  await deleteDoc(doc(db, 'courierUsers', userId));
+};
+
+export const updateCourierUser = async (userId: string, data: Partial<CourierUser>) => {
+  const cleanData = cleanForUpdate(data as Record<string, any>);
+  await updateDoc(doc(db, 'courierUsers', userId), cleanData);
+};
+
+export const subscribeCourierUser = (courierId: string, callback: (courier: CourierUser | null) => void) => {
+  return onSnapshot(doc(db, 'courierUsers', courierId), (snapshot) => {
+    if (snapshot.exists()) {
+      callback({ id: snapshot.id, ...snapshot.data() } as CourierUser);
+    } else {
+      callback(null);
+    }
+  }, (err) => {
+    console.error("Error subscribing to courier user:", err);
+  });
+};
+
+export const checkCourierUsernameExists = async (username: string, excludeUserId?: string): Promise<boolean> => {
+  const q = query(
+    collection(db, 'courierUsers'),
+    where('username', '==', username.trim().toLowerCase())
+  );
+  const snapshot = await getDocs(q);
+  if (snapshot.empty) return false;
+  if (excludeUserId) {
+    return snapshot.docs.some(doc => doc.id !== excludeUserId);
+  }
+  return true;
+};
+
+export const authenticateCourier = async (username: string, password: string): Promise<CourierUser | null> => {
+  try {
+    const cleanUser = username.trim();
+    const cleanPass = password.trim();
+
+    const q = query(
+      collection(db, 'courierUsers'),
+      where('username', '==', cleanUser),
+      where('password', '==', cleanPass)
+    );
+    const snapshot = await getDocs(q);
+    if (!snapshot.empty) {
+      const data = snapshot.docs[0].data();
+      return { id: snapshot.docs[0].id, ...data } as CourierUser;
+    }
+
+    const allSnapshot = await getDocs(collection(db, 'courierUsers'));
+    const match = allSnapshot.docs.find(d => {
+      const data = d.data();
+      return (
+        data.username &&
+        data.username.trim().toLowerCase() === cleanUser.toLowerCase() &&
+        data.password &&
+        data.password.trim() === cleanPass
+      );
+    });
+
+    if (match) {
+      return { id: match.id, ...match.data() } as CourierUser;
+    }
+
+    return null;
+  } catch (err) {
+    console.error("Error authenticating courier:", err);
+    return null;
+  }
+};
+
+export const loginCourier = async (username: string, password: string): Promise<CourierUser | null> => {
+  const q = query(
+    collection(db, 'courierUsers'),
+    where('username', '==', username),
+    where('password', '==', password)
+  );
+  const snapshot = await getDocs(q);
+  if (snapshot.empty) return null;
+  const docData = snapshot.docs[0];
+  return { id: docData.id, ...docData.data() } as CourierUser;
+};
+
+// ============ CART ============
+export const saveCart = async (userId: string, items: CartItem[]) => {
+  await setDoc(doc(db, 'carts', userId), {
+    items,
+    updatedAt: serverTimestamp()
+  });
+};
+
+export const getCart = async (userId: string): Promise<CartItem[]> => {
+  const docRef = await getDoc(doc(db, 'carts', userId));
+  if (!docRef.exists()) return [];
+  return docRef.data().items || [];
+};
+
+// ============ ORDERS ============
+export const validateAndRecalculateOrder = async (
+  items: CartItem[]
+): Promise<{ valid: boolean; validatedItems: CartItem[]; calculatedTotal: number; errorMsg?: string }> => {
+  if (!items || items.length === 0) {
+    return { valid: false, validatedItems: [], calculatedTotal: 0, errorMsg: "Savatingiz bo'sh!" };
+  }
+
+  try {
+    const validatedItems: CartItem[] = [];
+    let calculatedTotal = 0;
+
+    for (const item of items) {
+      const prodId = item.productId || item.id;
+      if (!prodId) {
+        validatedItems.push(item);
+        calculatedTotal += (item.price || 0) * (item.quantity || 1);
+        continue;
+      }
+
+      // Check real price from Firestore
+      const prodDoc = await getDoc(doc(db, 'products', prodId));
+      if (prodDoc.exists()) {
+        const prodData = prodDoc.data();
+        if (prodData.isAvailable === false) {
+          return {
+            valid: false,
+            validatedItems: [],
+            calculatedTotal: 0,
+            errorMsg: `"${prodData.name || item.name}" mahsuloti hozirda sotuvda mavjud emas!`
+          };
+        }
+        const realPrice = typeof prodData.price === 'number' ? prodData.price : Number(prodData.price) || item.price;
+        const validItem: CartItem = {
+          ...item,
+          price: realPrice,
+          name: prodData.name || item.name,
+          categoryName: prodData.categoryName || item.categoryName,
+          storeId: prodData.storeId || item.storeId
+        };
+        validatedItems.push(validItem);
+        calculatedTotal += realPrice * (item.quantity || 1);
+      } else {
+        // Fallback to item price if custom / legacy
+        validatedItems.push(item);
+        calculatedTotal += (item.price || 0) * (item.quantity || 1);
+      }
+    }
+
+    return { valid: true, validatedItems, calculatedTotal };
+  } catch (err) {
+    console.error("Order validation error:", err);
+    // If network check fails, fallback gracefully to current items
+    const fallbackTotal = items.reduce((sum, i) => sum + (i.price || 0) * (i.quantity || 1), 0);
+    return { valid: true, validatedItems: items, calculatedTotal: fallbackTotal };
+  }
+};
+
+export const createOrder = async (order: Omit<Order, 'createdAt'> & { id?: string }): Promise<string> => {
+  const customId = order.id || generateCustomOrderId(order.accountPhone || order.userPhone || '');
+
+  let resolvedStoreName = order.storeName;
+  if (!resolvedStoreName || resolvedStoreName === "Do'kon" || resolvedStoreName === "Noma'lum do'kon") {
+    const storeIdToLookup = order.storeId || (order.items && order.items[0]?.storeId);
+    if (storeIdToLookup) {
+      try {
+        const storeDoc = await getDoc(doc(db, 'stores', storeIdToLookup));
+        if (storeDoc.exists()) {
+          const sData = storeDoc.data();
+          if (sData?.name) {
+            resolvedStoreName = sData.name;
+          }
+        }
+      } catch (e) {
+        console.warn('Store name lookup fallback warning:', e);
+      }
+    }
+  }
+
+  const finalStoreName = resolvedStoreName || order.storeName || (order.items && order.items[0]?.storeName) || "Do'kon";
+
+  const docRef = doc(db, 'orders', customId);
+  await setDoc(docRef, {
+    ...order,
+    id: customId,
+    storeName: finalStoreName,
+    createdAt: serverTimestamp()
+  });
+
+  // Automatically trigger privacy-safe Telegram group notification
+  try {
+    sendTelegramNewOrderAlert({
+      orderId: customId,
+      storeName: finalStoreName,
+      totalAmount: order.totalPrice || 0,
+      paymentMethod: order.paymentMethod || 'cash',
+    }).then(async (tgRes) => {
+      if (tgRes && tgRes.success && tgRes.messageId) {
+        try {
+          await updateDoc(docRef, {
+            telegramMessageId: tgRes.messageId,
+            telegramChatId: tgRes.chatId ? String(tgRes.chatId) : TELEGRAM_CONFIG.CHAT_ID,
+            telegramDeleted: false,
+          });
+        } catch (e) {
+          console.warn('Failed to save telegramMessageId to order:', e);
+        }
+      }
+    }).catch(err => console.warn('Telegram notification trigger warning:', err));
+  } catch (tgErr) {
+    console.warn('Telegram notification error:', tgErr);
+  }
+
+  return customId;
+};
+
+/**
+ * Checks if an order is accepted by BOTH the Courier and the Store.
+ * If both accepted, deletes the new order post from the Telegram group.
+ */
+export const checkAndDeleteTelegramOrderPost = async (
+  orderId: string,
+  updatedFields?: Partial<Order>
+): Promise<boolean> => {
+  try {
+    if (!orderId) return false;
+    const docRef = doc(db, 'orders', orderId);
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) return false;
+    const data = snap.data() as Order;
+    const merged: Order = { ...data, ...updatedFields };
+
+    if (merged.telegramDeleted || !merged.telegramMessageId) {
+      return false;
+    }
+
+    // Condition: Courier has accepted AND Store has accepted
+    const isCourierAccepted = Boolean(merged.courierId) && (merged.status === 'accepted' || merged.status === 'picked_up' || merged.status === 'delivered');
+    const isStoreAccepted = merged.preparationStatus === 'preparing' || merged.preparationStatus === 'ready';
+
+    if (isCourierAccepted && isStoreAccepted) {
+      const deleted = await deleteTelegramOrderAlert(merged.telegramChatId, merged.telegramMessageId);
+      if (deleted) {
+        await updateDoc(docRef, {
+          telegramDeleted: true,
+          telegramDeletedAt: serverTimestamp(),
+        });
+      }
+      return deleted;
+    }
+    return false;
+  } catch (err) {
+    console.warn('checkAndDeleteTelegramOrderPost error:', err);
+    return false;
+  }
+};
+
+export const getOrders = async (): Promise<Order[]> => {
+  const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'));
+  const snapshot = await getDocs(q);
+  return snapshot.docs.map(d => ({
+    id: d.id,
+    ...d.data(),
+    createdAt: toSafeDate(d.data().createdAt)
+  })) as Order[];
+};
+
+// Helper function to get exact calendar window start date:
+// days = 1 -> bugungi kun 00:00:00.000 (tungi 00:00 dan boshlab)
+// days = 7 -> bugun + oldingi 6 kun (jami 7 kalendar kuni) boshlanishi 00:00:00.000
+// days = 30 -> bugun + oldingi 29 kun (jami 30 kalendar kuni) boshlanishi 00:00:00.000
+export const getCalendarWindowStartDate = (days: number): Date => {
+  const now = new Date();
+  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  if (days > 1) {
+    d.setDate(d.getDate() - (days - 1));
+  }
+  return d;
+};
+
+export const getRecentOrders = async (days: number): Promise<Order[]> => {
+  const cutoffDate = getCalendarWindowStartDate(days);
+  const cutoffTime = cutoffDate.getTime();
+  try {
+    const q = query(
+      collection(db, 'orders'),
+      where('createdAt', '>=', cutoffDate)
+    );
+    const snapshot = await getDocs(q);
+    const orders = snapshot.docs.map(d => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        createdAt: toSafeDate(data.createdAt),
+        acceptedAt: toSafeDate(data.acceptedAt),
+        deliveredAt: toSafeDate(data.deliveredAt),
+      };
+    }) as Order[];
+    orders.sort((a, b) => ((toSafeDate(b.createdAt)?.getTime()) ?? 0) - ((toSafeDate(a.createdAt)?.getTime()) ?? 0));
+    return orders;
+  } catch (err) {
+    console.warn(`getRecentOrders (${days} days) warning:`, err);
+    const all = await getOrders();
+    return all.filter(o => {
+      const time = toSafeDate(o.createdAt)?.getTime() || 0;
+      const isActive = o.status !== 'delivered' && o.status !== 'cancelled' && o.status !== 'purged';
+      return isActive || time >= cutoffTime;
+    });
+  }
+};
+
+export const subscribeAllOrders = (callback: (orders: Order[]) => void) => {
+  const q = query(collection(db, 'orders'));
+  return onSnapshot(q, (snapshot) => {
+    const orders = snapshot.docs.map(d => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        createdAt: toSafeDate(data.createdAt),
+        acceptedAt: toSafeDate(data.acceptedAt),
+        deliveredAt: toSafeDate(data.deliveredAt),
+      };
+    }) as Order[];
+    orders.sort((a, b) => ((toSafeDate(b.createdAt)?.getTime()) ?? 0) - ((toSafeDate(a.createdAt)?.getTime()) ?? 0));
+    callback(orders);
+  }, (err) => {
+    console.warn("Orders subscription warning:", err);
+  });
+};
+
+// Optimized recent orders subscription with configurable calendar day window (e.g. 1 day = bugun 00:00 dan boshlab)
+export const subscribeRecentOrders = (days: number, callback: (orders: Order[]) => void) => {
+  const cutoffDate = getCalendarWindowStartDate(days);
+  const cutoffTime = cutoffDate.getTime();
+  
+  const q = query(
+    collection(db, 'orders'),
+    where('createdAt', '>=', cutoffDate)
+  );
+
+  return onSnapshot(q, (snapshot) => {
+    const orders = snapshot.docs.map(d => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        createdAt: toSafeDate(data.createdAt),
+        acceptedAt: toSafeDate(data.acceptedAt),
+        deliveredAt: toSafeDate(data.deliveredAt),
+      };
+    }) as Order[];
+
+    orders.sort((a, b) => ((toSafeDate(b.createdAt)?.getTime()) ?? 0) - ((toSafeDate(a.createdAt)?.getTime()) ?? 0));
+    callback(orders);
+  }, (err) => {
+    console.warn(`Recent ${days}-day orders subscription warning:`, err);
+    // Fallback to all orders subscription if range query fails on legacy dates
+    return subscribeAllOrders((all) => {
+      const filtered = all.filter(o => {
+        const time = toSafeDate(o.createdAt)?.getTime() || 0;
+        const isActive = o.status !== 'delivered' && o.status !== 'cancelled' && o.status !== 'purged';
+        return isActive || time >= cutoffTime;
+      });
+      callback(filtered);
+    });
+  });
+};
+
+// Courier-specific subscription: 1 day window + all active orders
+export const subscribeCourierDailyOrders = (callback: (orders: Order[]) => void) => {
+  return subscribeRecentOrders(1, callback);
+};
+
+// Admin-specific subscription: 7 days window
+export const subscribeAdminWeeklyOrders = (callback: (orders: Order[]) => void) => {
+  return subscribeRecentOrders(7, callback);
+};
+
+export const getPendingOrders = (callback: (orders: Order[]) => void) => {
+  const q = query(
+    collection(db, 'orders'),
+    where('status', '==', 'pending')
+  );
+  return onSnapshot(q, (snapshot) => {
+    const orders = snapshot.docs.map(d => ({
+      id: d.id,
+      ...d.data(),
+      createdAt: toSafeDate(d.data().createdAt)
+    })) as Order[];
+    orders.sort((a, b) => ((toSafeDate(b.createdAt)?.getTime()) ?? 0) - ((toSafeDate(a.createdAt)?.getTime()) ?? 0));
+    callback(orders);
+  }, (err) => {
+    console.warn("Pending orders subscription warning:", err);
+  });
+};
+
+export const getCourierOrders = (courierId: string, callback: (orders: Order[]) => void) => {
+  const q = query(
+    collection(db, 'orders'),
+    where('courierId', '==', courierId)
+  );
+  return onSnapshot(q, (snapshot) => {
+    const orders = snapshot.docs.map(d => ({
+      id: d.id,
+      ...d.data(),
+      createdAt: toSafeDate(d.data().createdAt)
+    })) as Order[];
+    // Only show active orders, sorted by date
+    const active = orders
+      .filter(o => o.status === 'accepted' || o.status === 'picked_up')
+      .sort((a, b) => ((toSafeDate(b.createdAt)?.getTime()) ?? 0) - ((toSafeDate(a.createdAt)?.getTime()) ?? 0));
+    callback(active);
+  }, (err) => {
+    console.warn("Courier orders subscription warning:", err);
+  });
+};
+
+export const getUserOrders = (userId: string, callback: (orders: Order[]) => void) => {
+  const q = query(
+    collection(db, 'orders'),
+    where('userId', '==', userId)
+  );
+  return onSnapshot(q, (snapshot) => {
+    const orders = snapshot.docs.map(d => ({
+      id: d.id,
+      ...d.data(),
+      createdAt: toSafeDate(d.data().createdAt)
+    })) as Order[];
+    // Sort client-side to avoid composite index
+    orders.sort((a, b) => ((toSafeDate(b.createdAt)?.getTime()) ?? 0) - ((toSafeDate(a.createdAt)?.getTime()) ?? 0));
+    callback(orders);
+  }, (err) => {
+    console.warn("User orders subscription warning:", err);
+  });
+};
+
+export const updateOrderStatus = async (
+  orderId: string,
+  status: Order['status'],
+  extra?: Partial<Order>
+) => {
+  await updateDoc(doc(db, 'orders', orderId), {
+    status,
+    ...extra
+  });
+
+  // Check if both courier and store have accepted, and delete telegram alert post
+  try {
+    checkAndDeleteTelegramOrderPost(orderId, { status, ...extra }).catch(err =>
+      console.warn('checkAndDeleteTelegramOrderPost warning:', err)
+    );
+  } catch (e) {
+    console.warn('Telegram post delete trigger warning:', e);
+  }
+};
+
+export const updateOrderReceipt = async (orderId: string, status: 'read') => {
+  const docRef = doc(db, 'orders', orderId);
+  await updateDoc(docRef, { receiptStatus: status });
+};
+
+export const updateOrderRating = async (orderId: string, rating: number, comment: string) => {
+  const docRef = doc(db, 'orders', orderId);
+  await updateDoc(docRef, { rating, ratingComment: comment, isRated: true, ratedAt: serverTimestamp() });
+};
+
+// ============ STORES ============
+export const defaultStoresList: Store[] = [];
+
+export const addStore = async (store: Omit<Store, 'id' | 'createdAt'>): Promise<string> => {
+  const cleanData = cleanForInsert({
+    ...store,
+    createdAt: serverTimestamp()
+  });
+  const docRef = await addDoc(collection(db, 'stores'), cleanData);
+  return docRef.id;
+};
+
+export const getStores = async (): Promise<Store[]> => {
+  try {
+    const snapshot = await getDocs(collection(db, 'stores'));
+    const dbStores = snapshot.docs.map(d => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        allowCash: data.allowCash !== undefined ? Boolean(data.allowCash) : true,
+        allowCard: data.allowCard !== undefined ? Boolean(data.allowCard) : true,
+        createdAt: toSafeDate(data.createdAt)
+      };
+    }) as Store[];
+
+    dbStores.sort((a, b) => {
+      const tA = toSafeDate(a.createdAt)?.getTime() || 0;
+      const tB = toSafeDate(b.createdAt)?.getTime() || 0;
+      return tB - tA;
+    });
+
+    let deletedStores: string[] = [];
+    try {
+      deletedStores = JSON.parse(localStorage.getItem('deletedStoreIds') || '[]');
+    } catch {
+      deletedStores = [];
+    }
+
+    const combined = [...dbStores];
+    defaultStoresList.forEach(ds => {
+      if (
+        ds.id &&
+        !combined.some(s => s.id === ds.id || (s.name && ds.name && s.name.toLowerCase().trim() === ds.name.toLowerCase().trim())) &&
+        !deletedStores.includes(ds.id)
+      ) {
+        combined.push(ds);
+      }
+    });
+
+    return combined;
+  } catch (err) {
+    console.error("Error fetching stores:", err);
+    return defaultStoresList;
+  }
+};
+
+export const subscribeStores = (callback: (stores: Store[]) => void) => {
+  const q = collection(db, 'stores');
+  return onSnapshot(q, (snapshot) => {
+    const dbStores = snapshot.docs.map(d => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        allowCash: data.allowCash !== undefined ? Boolean(data.allowCash) : true,
+        allowCard: data.allowCard !== undefined ? Boolean(data.allowCard) : true,
+        createdAt: toSafeDate(data.createdAt)
+      };
+    }) as Store[];
+
+    dbStores.sort((a, b) => {
+      const tA = toSafeDate(a.createdAt)?.getTime() || 0;
+      const tB = toSafeDate(b.createdAt)?.getTime() || 0;
+      return tB - tA;
+    });
+
+    let deletedStores: string[] = [];
+    try {
+      deletedStores = JSON.parse(localStorage.getItem('deletedStoreIds') || '[]');
+    } catch {
+      deletedStores = [];
+    }
+
+    const combined = [...dbStores];
+    defaultStoresList.forEach(ds => {
+      if (
+        ds.id &&
+        !combined.some(s => s.id === ds.id || (s.name && ds.name && s.name.toLowerCase().trim() === ds.name.toLowerCase().trim())) &&
+        !deletedStores.includes(ds.id)
+      ) {
+        combined.push(ds);
+      }
+    });
+
+    callback(combined);
+  }, (err) => {
+    console.error("subscribeStores error:", err);
+  });
+};
+
+export const deleteStore = async (storeId: string) => {
+  // 1. Delete store document
+  await deleteDoc(doc(db, 'stores', storeId));
+
+  // 2. Delete all products associated with this store in Firestore
+  try {
+    const productsQuery = query(collection(db, 'products'), where('storeId', '==', storeId));
+    const productsSnap = await getDocs(productsQuery);
+    const productDeletes = productsSnap.docs.map(d => deleteDoc(doc(db, 'products', d.id)));
+    await Promise.all(productDeletes);
+  } catch (err) {
+    console.error("Error deleting store products:", err);
+  }
+
+  // 3. Delete all categories associated with this store in Firestore
+  try {
+    const categoriesQuery = query(collection(db, 'categories'), where('storeId', '==', storeId));
+    const categoriesSnap = await getDocs(categoriesQuery);
+    const categoryDeletes = categoriesSnap.docs.map(d => deleteDoc(doc(db, 'categories', d.id)));
+    await Promise.all(categoryDeletes);
+  } catch (err) {
+    console.error("Error deleting store categories:", err);
+  }
+
+  // 4. Save storeId to deletedStores array in localStorage for mock data filtering
+  try {
+    const deletedStores: string[] = JSON.parse(localStorage.getItem('deletedStoreIds') || '[]');
+    if (!deletedStores.includes(storeId)) {
+      deletedStores.push(storeId);
+      localStorage.setItem('deletedStoreIds', JSON.stringify(deletedStores));
+    }
+  } catch (err) {
+    console.error("Error updating deletedStoreIds:", err);
+  }
+};
+
+export const updateStore = async (storeId: string, store: Partial<Store>) => {
+  try {
+    const docRef = doc(db, 'stores', storeId);
+    const { createdAt, id, ...rest } = store;
+    const storeToUpdate: Record<string, any> = {
+      ...rest,
+      updatedAt: serverTimestamp()
+    };
+    if (createdAt) {
+      storeToUpdate.createdAt = createdAt;
+    }
+    const cleanData = cleanForUpdate(storeToUpdate);
+    await setDoc(docRef, cleanData, { merge: true });
+  } catch (err) {
+    console.error("Error updating store:", err);
+    throw err;
+  }
+};
+
+export const checkStoreLoginExists = async (login: string, excludeStoreId?: string): Promise<boolean> => {
+  try {
+    const stores = await getStores();
+    const cleanLogin = login.trim().toLowerCase();
+    return stores.some(s => {
+      if (excludeStoreId && s.id === excludeStoreId) return false;
+      return s.login && s.login.trim().toLowerCase() === cleanLogin;
+    });
+  } catch (err) {
+    console.error("Error checking store login exists:", err);
+    return false;
+  }
+};
+
+export const authenticateStore = async (login: string, password: string): Promise<Store | null> => {
+  try {
+    const stores = await getStores();
+    const cleanLogin = login.trim().toLowerCase();
+    const cleanPass = password.trim();
+    const match = stores.find(s => {
+      const sLogin = (s.login || s.id || s.name).trim().toLowerCase();
+      const sPass = s.password ? s.password.trim() : '';
+      if (s.login && s.login.trim().toLowerCase() === cleanLogin) {
+        return s.password ? s.password.trim() === cleanPass : true;
+      }
+      if (sLogin === cleanLogin) {
+        return sPass ? sPass === cleanPass : true;
+      }
+      return false;
+    });
+    return match || null;
+  } catch (err) {
+    console.error("Error authenticating store:", err);
+    return null;
+  }
+};
+
+export const updateOrderPreparationStatus = async (
+  orderId: string,
+  preparationStatus: 'pending' | 'preparing' | 'ready',
+  preparationNote?: string
+) => {
+  const docRef = doc(db, 'orders', orderId);
+  const updateData: Partial<Order> = { preparationStatus };
+  if (preparationNote !== undefined) {
+    updateData.preparationNote = preparationNote;
+  }
+  await updateDoc(docRef, updateData);
+
+  // Check if both courier and store have accepted, and delete telegram alert post
+  try {
+    checkAndDeleteTelegramOrderPost(orderId, updateData).catch(err =>
+      console.warn('checkAndDeleteTelegramOrderPost warning:', err)
+    );
+  } catch (e) {
+    console.warn('Telegram post delete trigger warning:', e);
+  }
+};
+
+// ============ CATEGORIES ============
+export const addCategory = async (category: Omit<Category, 'id' | 'createdAt'>): Promise<string> => {
+  const docRef = await addDoc(collection(db, 'categories'), {
+    ...category,
+    createdAt: serverTimestamp()
+  });
+  return docRef.id;
+};
+
+export const getCategories = async (): Promise<Category[]> => {
+  try {
+    const q = query(collection(db, 'categories'), orderBy('createdAt', 'desc'));
+    const snapshot = await getDocs(q);
+    const list = snapshot.docs.map(d => ({
+      id: d.id,
+      ...d.data(),
+      createdAt: toSafeDate(d.data().createdAt)
+    })) as Category[];
+
+    let deletedStores: string[] = [];
+    try {
+      deletedStores = JSON.parse(localStorage.getItem('deletedStoreIds') || '[]');
+    } catch {
+      deletedStores = [];
+    }
+
+    return list.filter(c => !c.storeId || !deletedStores.includes(c.storeId));
+  } catch (err) {
+    console.error("Error fetching categories:", err);
+    return [];
+  }
+};
+
+export const deleteCategory = async (categoryId: string) => {
+  await deleteDoc(doc(db, 'categories', categoryId));
+};
+
+// ============ CHATS ============
+export const sendMessage = async (
+  chatId: string,
+  userId: string,
+  userName: string,
+  text: string,
+  sender: 'user' | 'admin',
+  imageUrl?: string
+) => {
+  const chatRef = doc(db, 'chats', chatId);
+  const chatSnap = await getDoc(chatRef);
+  
+  const lastMsgText = imageUrl ? (text ? `📷 ${text}` : '📷 Rasm ulashildi') : text;
+
+  if (!chatSnap.exists()) {
+    await setDoc(chatRef, {
+      userId,
+      userName,
+      lastMessage: lastMsgText,
+      unreadCountAdmin: sender === 'user' ? 1 : 0,
+      unreadCountUser: sender === 'admin' ? 1 : 0,
+      updatedAt: serverTimestamp()
+    });
+  } else {
+    const data = chatSnap.data();
+    await updateDoc(chatRef, {
+      lastMessage: lastMsgText,
+      unreadCountAdmin: sender === 'user' ? (data.unreadCountAdmin || 0) + 1 : data.unreadCountAdmin || 0,
+      unreadCountUser: sender === 'admin' ? (data.unreadCountUser || 0) + 1 : data.unreadCountUser || 0,
+      updatedAt: serverTimestamp()
+    });
+  }
+
+  const messagePayload: any = {
+    chatId,
+    sender,
+    text: text || '',
+    createdAt: serverTimestamp()
+  };
+  if (imageUrl) {
+    messagePayload.imageUrl = imageUrl;
+  }
+
+  await addDoc(collection(db, `chats/${chatId}/messages`), messagePayload);
+};
+
+export const subscribeToMessages = (chatId: string, callback: (msgs: Message[]) => void, limitCount: number = 50) => {
+  const q = query(
+    collection(db, `chats/${chatId}/messages`),
+    orderBy('createdAt', 'desc'),
+    limit(limitCount)
+  );
+  return onSnapshot(q, (snapshot) => {
+    const msgs = snapshot.docs.map(d => ({
+      id: d.id,
+      ...d.data(),
+      createdAt: toSafeDate(d.data().createdAt)
+    })) as Message[];
+    
+    // Sort in ascending order for chat window rendering
+    msgs.sort((a, b) => {
+      const tA = toSafeDate(a.createdAt)?.getTime() || 0;
+      const tB = toSafeDate(b.createdAt)?.getTime() || 0;
+      return tA - tB;
+    });
+
+    callback(msgs);
+  }, (err) => {
+    console.warn("Messages subscription warning:", err);
+  });
+};
+
+export const subscribeToChats = (callback: (chats: Chat[]) => void) => {
+  const q = query(collection(db, 'chats'));
+  return onSnapshot(q, (snapshot) => {
+    const chats = snapshot.docs.map(d => ({
+      id: d.id,
+      ...d.data(),
+      updatedAt: toSafeDate(d.data().updatedAt)
+    })) as Chat[];
+    
+    // Sort in memory by updatedAt descending so newest messages are always at the top
+    chats.sort((a, b) => {
+      const tA = toSafeDate(a.updatedAt)?.getTime() || 0;
+      const tB = toSafeDate(b.updatedAt)?.getTime() || 0;
+      return tB - tA;
+    });
+
+    callback(chats);
+  }, (err) => {
+    console.warn("Chats subscription warning:", err);
+  });
+};
+
+export const markChatRead = async (chatId: string, by: 'admin' | 'user') => {
+  const updateData = by === 'admin' ? { unreadCountAdmin: 0 } : { unreadCountUser: 0 };
+  await updateDoc(doc(db, 'chats', chatId), updateData);
+};
+
+export const clearChatMessages = async (chatId: string) => {
+  try {
+    const messagesRef = collection(db, `chats/${chatId}/messages`);
+    const snapshot = await getDocs(messagesRef);
+    const deletePromises = snapshot.docs.map(docSnap => deleteDoc(doc(db, `chats/${chatId}/messages`, docSnap.id)));
+    await Promise.all(deletePromises);
+
+    const chatRef = doc(db, 'chats', chatId);
+    await updateDoc(chatRef, {
+      lastMessage: 'Chat tarixi tozalandi',
+      unreadCountAdmin: 0,
+      unreadCountUser: 0,
+      updatedAt: serverTimestamp()
+    });
+  } catch (err) {
+    console.error("Chat tarixini tozalashda xatolik:", err);
+    throw err;
+  }
+};
+
+// ============ ADMIN SETTINGS ============
+export const getAdminSettings = async (): Promise<AdminSettings> => {
+  try {
+    const docRef = doc(db, 'settings', 'admin_credentials');
+    const docSnap = await getDoc(docRef);
+    if (docSnap.exists()) {
+      const data = docSnap.data();
+      return {
+        id: docSnap.id,
+        username: data.username || 'min1',
+        password: data.password || 'min1',
+        phone: data.phone || '+998 90 108 35 50',
+        name: data.name || 'Bosh Administrator',
+        email: data.email || 'osonuzun@gmail.com',
+        deletePin: data.deletePin || 'min1',
+        deliveryFee: data.deliveryFee !== undefined ? Number(data.deliveryFee) : 6900,
+        defaultStoreCommission: data.defaultStoreCommission !== undefined ? Number(data.defaultStoreCommission) : 10,
+        defaultCourierCommission: data.defaultCourierCommission !== undefined ? Number(data.defaultCourierCommission) : 0,
+        allowCash: data.allowCash !== undefined ? Boolean(data.allowCash) : true,
+        allowCard: data.allowCard !== undefined ? Boolean(data.allowCard) : true,
+        cashOrderLimit: data.cashOrderLimit !== undefined ? data.cashOrderLimit : '-',
+        updatedAt: toSafeDate(data.updatedAt)
+      } as AdminSettings;
+    }
+  } catch (err) {
+    console.warn("Could not fetch admin settings from Firestore, using default min1 credentials:", err);
+  }
+  return {
+    username: 'min1',
+    password: 'min1',
+    phone: '+998 90 108 35 50',
+    name: 'Bosh Administrator',
+    email: 'osonuzun@gmail.com',
+    deletePin: 'min1',
+    deliveryFee: 6900,
+    defaultStoreCommission: 10,
+    defaultCourierCommission: 0,
+    allowCash: true,
+    allowCard: true,
+    cashOrderLimit: '-'
+  };
+};
+
+export const subscribeAdminSettings = (callback: (settings: AdminSettings) => void): (() => void) => {
+  const docRef = doc(db, 'settings', 'admin_credentials');
+  return onSnapshot(docRef, (docSnap) => {
+    if (docSnap.exists()) {
+      const data = docSnap.data();
+      callback({
+        id: docSnap.id,
+        username: data.username || 'min1',
+        password: data.password || 'min1',
+        phone: data.phone || '+998 90 108 35 50',
+        name: data.name || 'Bosh Administrator',
+        email: data.email || 'osonuzun@gmail.com',
+        deletePin: data.deletePin || 'min1',
+        deliveryFee: data.deliveryFee !== undefined ? Number(data.deliveryFee) : 6900,
+        defaultStoreCommission: data.defaultStoreCommission !== undefined ? Number(data.defaultStoreCommission) : 10,
+        defaultCourierCommission: data.defaultCourierCommission !== undefined ? Number(data.defaultCourierCommission) : 0,
+        allowCash: data.allowCash !== undefined ? Boolean(data.allowCash) : true,
+        allowCard: data.allowCard !== undefined ? Boolean(data.allowCard) : true,
+        cashOrderLimit: data.cashOrderLimit !== undefined ? data.cashOrderLimit : '-',
+        updatedAt: toSafeDate(data.updatedAt)
+      } as AdminSettings);
+    } else {
+      callback({
+        username: 'min1',
+        password: 'min1',
+        phone: '+998 90 108 35 50',
+        name: 'Bosh Administrator',
+        email: 'osonuzun@gmail.com',
+        deletePin: 'min1',
+        deliveryFee: 6900,
+        defaultStoreCommission: 10,
+        defaultCourierCommission: 0,
+        allowCash: true,
+        allowCard: true,
+        cashOrderLimit: '-'
+      });
+    }
+  }, (err) => {
+    console.warn("Real-time admin settings subscription error:", err);
+  });
+};
+
+export const updateAdminSettings = async (settings: Partial<AdminSettings>): Promise<void> => {
+  const docRef = doc(db, 'settings', 'admin_credentials');
+  const cleanData = cleanForUpdate({
+    ...settings,
+    updatedAt: serverTimestamp()
+  });
+  await setDoc(docRef, cleanData, { merge: true });
+};
+
+// ============ SERVICE SYSTEM & MAP BOUNDARY (SERVIS TIZIMI VA XARITASI) ============
+export const DEFAULT_SERVICE_BOUNDARY: ServiceBoundaryConfig = {
+  name: 'Xizmat ko\'rsatish hududi',
+  city: 'Samarqand shahri',
+  enabled: true,
+  center: { lat: 39.6542, lng: 66.9597 },
+  zoom: 13,
+  polygon: [
+    { lat: 39.6950, lng: 66.9050 },
+    { lat: 39.7020, lng: 66.9850 },
+    { lat: 39.6700, lng: 67.0300 },
+    { lat: 39.6200, lng: 67.0250 },
+    { lat: 39.6050, lng: 66.9500 },
+    { lat: 39.6350, lng: 66.8900 }
+  ],
+  notes: 'Do\'konlar va kuryerlar xizmat ko\'rsatadigan egri chiziqli chegara maydoni'
+};
+
+export const getServiceBoundary = async (): Promise<ServiceBoundaryConfig> => {
+  try {
+    const docRef = doc(db, 'settings', 'service_boundary');
+    const docSnap = await getDoc(docRef);
+    if (docSnap.exists()) {
+      const data = docSnap.data();
+      const rawPolygon = Array.isArray(data.polygon) ? data.polygon : [];
+      const cleanPolygon: LatLngPoint[] = rawPolygon
+        .filter((p: any) => p && typeof p.lat === 'number' && typeof p.lng === 'number')
+        .map((p: any) => ({ lat: Number(p.lat), lng: Number(p.lng) }));
+
+      return {
+        id: docSnap.id,
+        name: data.name || DEFAULT_SERVICE_BOUNDARY.name,
+        city: data.city || DEFAULT_SERVICE_BOUNDARY.city,
+        enabled: data.enabled !== undefined ? Boolean(data.enabled) : true,
+        polygon: cleanPolygon.length >= 3 ? cleanPolygon : DEFAULT_SERVICE_BOUNDARY.polygon,
+        center: data.center && typeof data.center.lat === 'number' ? { lat: Number(data.center.lat), lng: Number(data.center.lng) } : DEFAULT_SERVICE_BOUNDARY.center,
+        zoom: data.zoom ? Number(data.zoom) : DEFAULT_SERVICE_BOUNDARY.zoom,
+        updatedAt: toSafeDate(data.updatedAt),
+        updatedBy: data.updatedBy || 'Admin',
+        notes: data.notes || ''
+      };
+    }
+  } catch (err) {
+    console.warn("Could not fetch service boundary from Firestore, using default preset:", err);
+  }
+  return DEFAULT_SERVICE_BOUNDARY;
+};
+
+export const updateServiceBoundary = async (boundary: Partial<ServiceBoundaryConfig>): Promise<void> => {
+  const docRef = doc(db, 'settings', 'service_boundary');
+  const cleanData = cleanForUpdate({
+    ...boundary,
+    updatedAt: serverTimestamp()
+  });
+  await setDoc(docRef, cleanData, { merge: true });
+};
+
+export const subscribeServiceBoundary = (callback: (config: ServiceBoundaryConfig) => void): (() => void) => {
+  const docRef = doc(db, 'settings', 'service_boundary');
+  return onSnapshot(docRef, (docSnap) => {
+    if (docSnap.exists()) {
+      const data = docSnap.data();
+      const rawPolygon = Array.isArray(data.polygon) ? data.polygon : [];
+      const cleanPolygon: LatLngPoint[] = rawPolygon
+        .filter((p: any) => p && typeof p.lat === 'number' && typeof p.lng === 'number')
+        .map((p: any) => ({ lat: Number(p.lat), lng: Number(p.lng) }));
+
+      callback({
+        id: docSnap.id,
+        name: data.name || DEFAULT_SERVICE_BOUNDARY.name,
+        city: data.city || DEFAULT_SERVICE_BOUNDARY.city,
+        enabled: data.enabled !== undefined ? Boolean(data.enabled) : true,
+        polygon: cleanPolygon.length >= 3 ? cleanPolygon : DEFAULT_SERVICE_BOUNDARY.polygon,
+        center: data.center && typeof data.center.lat === 'number' ? { lat: Number(data.center.lat), lng: Number(data.center.lng) } : DEFAULT_SERVICE_BOUNDARY.center,
+        zoom: data.zoom ? Number(data.zoom) : DEFAULT_SERVICE_BOUNDARY.zoom,
+        updatedAt: toSafeDate(data.updatedAt),
+        updatedBy: data.updatedBy || 'Admin',
+        notes: data.notes || ''
+      });
+    } else {
+      callback(DEFAULT_SERVICE_BOUNDARY);
+    }
+  }, (err) => {
+    console.warn("Service boundary snapshot warning:", err);
+    callback(DEFAULT_SERVICE_BOUNDARY);
+  });
+};
+
+// ============ SUB-ADMINS (YORDAMCHI ADMINLAR) ============
+export const getSubAdmins = async (): Promise<SubAdmin[]> => {
+  try {
+    const q = query(collection(db, 'sub_admins'), orderBy('createdAt', 'desc'));
+    const snapshot = await getDocs(q);
+    return snapshot.docs.map(doc => ({
+      id: doc.id,
+      ...doc.data(),
+      createdAt: toSafeDate(doc.data().createdAt)
+    })) as SubAdmin[];
+  } catch (err: any) {
+    if (err?.code === 'permission-denied' || String(err?.message || '').includes('permissions')) {
+      console.warn("Sub-admins read permission notice:", err?.message || err);
+    } else {
+      console.error("Error fetching sub-admins:", err);
+    }
+    return [];
+  }
+};
+
+export const addSubAdmin = async (subAdminData: Omit<SubAdmin, 'id' | 'createdAt'>): Promise<string> => {
+  const docRef = await addDoc(collection(db, 'sub_admins'), {
+    ...subAdminData,
+    createdAt: serverTimestamp()
+  });
+  return docRef.id;
+};
+
+export const updateSubAdmin = async (id: string, updateData: Partial<SubAdmin>): Promise<void> => {
+  const docRef = doc(db, 'sub_admins', id);
+  await updateDoc(docRef, updateData);
+};
+
+export const deleteSubAdmin = async (id: string): Promise<void> => {
+  await deleteDoc(doc(db, 'sub_admins', id));
+};
+
+export const authenticateSubAdmin = async (username: string, password: string): Promise<SubAdmin | null> => {
+  try {
+    const subAdmins = await getSubAdmins();
+    const match = subAdmins.find(
+      sa => sa.username.toLowerCase().trim() === username.toLowerCase().trim() && sa.password.trim() === password.trim()
+    );
+    return match || null;
+  } catch (err) {
+    console.warn("Could not authenticate sub-admin:", err);
+    return null;
+  }
+};
+
+// ============ BANNERS (REKLAMA VA AKSIYALAR) ============
+export const defaultBannersData: Omit<BannerItem, 'id'>[] = [
+  {
+    type: 'reklama',
+    tag: 'Reklama 1',
+    title: 'UZUNSHOP bilan tezkor yetkazib berish',
+    caption: 'Shaharning istalgan nuqtasiga 30 daqiqada sifatli yetkazamiz',
+    image: 'https://images.unsplash.com/photo-1504674900247-0877df9cc836?w=800&auto=format&fit=crop&q=80',
+    detailImage: 'https://images.unsplash.com/photo-1504674900247-0877df9cc836?w=1200&auto=format&fit=crop&q=80',
+    sortOrder: 1,
+  },
+  {
+    type: 'reklama',
+    tag: 'Reklama 2',
+    title: 'Eng yangi va sarxil mahsulotlar',
+    caption: 'Dehqon bozoridan directly uyingizga eng sara taom va sabzavotlar',
+    image: 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=800&auto=format&fit=crop&q=80',
+    detailImage: 'https://images.unsplash.com/photo-1542838132-92c53300491e?w=1200&auto=format&fit=crop&q=80',
+    sortOrder: 2,
+  },
+  {
+    type: 'reklama',
+    tag: 'Reklama 3',
+    title: 'Bizning sevimli hamkor restoranlar',
+    caption: '500+ premium restoranlar va kafedan taomlar zakaz qiling',
+    image: 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=800&auto=format&fit=crop&q=80',
+    detailImage: 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=1200&auto=format&fit=crop&q=80',
+    sortOrder: 3,
+  },
+  {
+    type: 'reklama',
+    tag: 'Reklama 4',
+    title: 'Har kuni kafolatlangan keshbek',
+    caption: 'Har bir xaridingizdan 10% gacha bonus hisobingizga qaytadi',
+    image: 'https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?w=800&auto=format&fit=crop&q=80',
+    detailImage: 'https://images.unsplash.com/photo-1526170375885-4d8ecf77b99f?w=1200&auto=format&fit=crop&q=80',
+    sortOrder: 4,
+  },
+  {
+    type: 'reklama',
+    tag: 'Reklama 5',
+    title: 'Mobil ilova orqali qulay to\'lov',
+    caption: 'Uzcard, Humo, Visa va Naqd pul orqali tezkor to\'lov imkoniyati',
+    image: 'https://images.unsplash.com/photo-1607082348824-0a96f2a4b9da?w=800&auto=format&fit=crop&q=80',
+    detailImage: 'https://images.unsplash.com/photo-1607082348824-0a96f2a4b9da?w=1200&auto=format&fit=crop&q=80',
+    sortOrder: 5,
+  },
+  {
+    type: 'reklama',
+    tag: 'Reklama 6',
+    title: '24/7 Qo\'llab-quvvatlash xizmati',
+    caption: 'Mijozlarimiz uchun tunu kun faol chat va aloqa markazi',
+    image: 'https://images.unsplash.com/photo-1511690656952-34342bb7c2f2?w=800&auto=format&fit=crop&q=80',
+    detailImage: 'https://images.unsplash.com/photo-1511690656952-34342bb7c2f2?w=1200&auto=format&fit=crop&q=80',
+    sortOrder: 6,
+  },
+  {
+    type: 'aksiya',
+    tag: 'Aksiya 1',
+    title: 'Katta bayramona 50% Chegirma',
+    caption: 'Barcha pitsa va sets mahsulotlariga 50% chegirma aksiyasi',
+    image: 'https://images.unsplash.com/photo-1513104890138-7c749659a591?w=800&auto=format&fit=crop&q=80',
+    detailImage: 'https://images.unsplash.com/photo-1513104890138-7c749659a591?w=1200&auto=format&fit=crop&q=80',
+    discount: '-50%',
+    sortOrder: 7,
+  },
+  {
+    type: 'aksiya',
+    tag: 'Aksiya 2',
+    title: '1 + 1 Bepul Aksiya taklifi',
+    caption: 'Ikkita burger buyurtma qiling va ikkinchisini bepul oling',
+    image: 'https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?w=800&auto=format&fit=crop&q=80',
+    detailImage: 'https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?w=1200&auto=format&fit=crop&q=80',
+    discount: '1+1',
+    sortOrder: 8,
+  },
+  {
+    type: 'aksiya',
+    tag: 'Aksiya 3',
+    title: 'Birinchi buyurtmaga bonus',
+    caption: 'Dastlabki xaridingiz uchun 25 000 so\'m sovg\'a vaucheri',
+    image: 'https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?w=800&auto=format&fit=crop&q=80',
+    detailImage: 'https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?w=1200&auto=format&fit=crop&q=80',
+    discount: 'GIFT',
+    sortOrder: 9,
+  },
+  {
+    type: 'aksiya',
+    tag: 'Aksiya 4',
+    title: 'Tungi xaridlar uchun -30% Aksiya',
+    caption: 'Soat 22:00 dan keyingi barcha buyurtmalar maxsus arzon narxda',
+    image: 'https://images.unsplash.com/photo-1551024709-8f23befc6f87?w=800&auto=format&fit=crop&q=80',
+    detailImage: 'https://images.unsplash.com/photo-1551024709-8f23befc6f87?w=1200&auto=format&fit=crop&q=80',
+    discount: '-30%',
+    sortOrder: 10,
+  },
+  {
+    type: 'aksiya',
+    tag: 'Aksiya 5',
+    title: 'Oila uchun combo to\'plam',
+    caption: 'Oila a\'zolaringiz uchun to\'liq tushlik to\'plami unumli narxda',
+    image: 'https://images.unsplash.com/photo-1509722747041-616f39b57569?w=800&auto=format&fit=crop&q=80',
+    detailImage: 'https://images.unsplash.com/photo-1509722747041-616f39b57569?w=1200&auto=format&fit=crop&q=80',
+    discount: 'COMBO',
+    sortOrder: 11,
+  },
+  {
+    type: 'aksiya',
+    tag: 'Aksiya 6',
+    title: 'Super Juma - Bepul yetkazish',
+    caption: 'Haftaning har jumasi barcha buyurtmalarni bepul yetkazamiz',
+    image: 'https://images.unsplash.com/photo-1498837167922-ddd27525d352?w=800&auto=format&fit=crop&q=80',
+    detailImage: 'https://images.unsplash.com/photo-1498837167922-ddd27525d352?w=1200&auto=format&fit=crop&q=80',
+    discount: 'FREE',
+    sortOrder: 12,
+  },
+];
+
+let isSeedingBanners = false;
+
+export const seedDefaultBannersIfEmpty = async (force: boolean = false): Promise<void> => {
+  if (isSeedingBanners) return;
+  const isChecked = localStorage.getItem('banners_init_checked');
+  if (isChecked && !force) return;
+
+  isSeedingBanners = true;
+  try {
+    const snap = await getDocs(collection(db, 'banners'));
+    if (snap.empty) {
+      for (const b of defaultBannersData) {
+        await addDoc(collection(db, 'banners'), {
+          ...b,
+          viewsCount: 0,
+          showViewsCounter: true,
+          createdAt: serverTimestamp()
+        });
+      }
+    }
+    localStorage.setItem('banners_init_checked', 'true');
+  } catch (err) {
+    console.error("Error seeding default banners:", err);
+  } finally {
+    isSeedingBanners = false;
+  }
+};
+
+export const getBanners = async (): Promise<BannerItem[]> => {
+  try {
+    const q = query(collection(db, 'banners'), orderBy('sortOrder', 'asc'));
+    let snapshot = await getDocs(q);
+    if (snapshot.empty && !localStorage.getItem('banners_init_checked')) {
+      await seedDefaultBannersIfEmpty();
+      snapshot = await getDocs(q);
+    }
+    return snapshot.docs.map(doc => ({
+      id: doc.id,
+      ...doc.data()
+    })) as BannerItem[];
+  } catch (err) {
+    console.error("Error fetching banners:", err);
+    return [];
+  }
+};
+
+export const subscribeToBanners = (callback: (banners: BannerItem[]) => void) => {
+  try {
+    const q = query(collection(db, 'banners'), orderBy('sortOrder', 'asc'));
+    return onSnapshot(q, async (snapshot) => {
+      if (snapshot.empty) {
+        if (!localStorage.getItem('banners_init_checked')) {
+          await seedDefaultBannersIfEmpty();
+          return;
+        }
+        callback([]);
+        return;
+      }
+      const banners = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      })) as BannerItem[];
+      callback(banners);
+    }, (err) => {
+      console.error("Error subscribing to banners:", err);
+      callback([]);
+    });
+  } catch (err) {
+    console.error("Error setting up banners listener:", err);
+    callback([]);
+    return () => {};
+  }
+};
+
+export const addBanner = async (bannerData: Omit<BannerItem, 'id' | 'createdAt'>): Promise<string> => {
+  const cleanData: Record<string, any> = {};
+  Object.entries(bannerData).forEach(([key, val]) => {
+    if (val !== undefined) cleanData[key] = val;
+  });
+  const docRef = await addDoc(collection(db, 'banners'), {
+    ...cleanData,
+    createdAt: serverTimestamp()
+  });
+  return docRef.id;
+};
+
+export const updateBanner = async (id: string, updateData: Partial<BannerItem>): Promise<void> => {
+  const cleanData: Record<string, any> = {};
+  Object.entries(updateData).forEach(([key, val]) => {
+    if (val !== undefined) cleanData[key] = val;
+  });
+  const docRef = doc(db, 'banners', id);
+  await updateDoc(docRef, cleanData);
+};
+
+export const deleteBanner = async (id: string): Promise<void> => {
+  await deleteDoc(doc(db, 'banners', id));
+};
+
+export const saveBannerWithReorder = async (
+  bannerData: Omit<BannerItem, 'id' | 'createdAt'>,
+  bannerIdToEdit?: string
+): Promise<string> => {
+  const allBanners = await getBanners();
+  const targetType = bannerData.type;
+  const targetOrder = Math.max(1, bannerData.sortOrder || 1);
+
+  // Filter banners of same type excluding current banner if editing
+  const existingSameType = allBanners
+    .filter(b => b.type === targetType && b.id !== bannerIdToEdit)
+    .sort((a, b) => (a.sortOrder || 1) - (b.sortOrder || 1));
+
+  // Determine insert position (0-indexed)
+  const insertIndex = Math.min(targetOrder - 1, existingSameType.length);
+
+  let docId = bannerIdToEdit;
+  if (!docId) {
+    // Add document to get new ID
+    docId = await addBanner(bannerData);
+  }
+
+  const currentBannerObj: BannerItem = {
+    id: docId,
+    ...bannerData,
+    sortOrder: targetOrder
+  };
+
+  // Re-build array with newly inserted banner
+  const newList = [...existingSameType];
+  newList.splice(insertIndex, 0, currentBannerObj);
+
+  // Update sortOrders for all items in newList
+  for (let i = 0; i < newList.length; i++) {
+    const item = newList[i];
+    const newSortOrder = i + 1;
+    if (item.id === docId) {
+      await updateBanner(docId, { ...bannerData, sortOrder: newSortOrder });
+    } else if (item.id && item.sortOrder !== newSortOrder) {
+      await updateBanner(item.id, { sortOrder: newSortOrder });
+    }
+  }
+
+  // If we edited a banner and changed its type, clean up the old type list as well
+  if (bannerIdToEdit) {
+    const oldBanner = allBanners.find(b => b.id === bannerIdToEdit);
+    if (oldBanner && oldBanner.type !== targetType) {
+      const oldTypeRemaining = allBanners
+        .filter(b => b.type === oldBanner.type && b.id !== bannerIdToEdit)
+        .sort((a, b) => (a.sortOrder || 1) - (b.sortOrder || 1));
+      for (let i = 0; i < oldTypeRemaining.length; i++) {
+        const item = oldTypeRemaining[i];
+        const newSortOrder = i + 1;
+        if (item.id && item.sortOrder !== newSortOrder) {
+          await updateBanner(item.id, { sortOrder: newSortOrder });
+        }
+      }
+    }
+  }
+
+  return docId;
+};
+
+export const deleteBannerWithReorder = async (id: string): Promise<void> => {
+  const allBanners = await getBanners();
+  const bannerToDelete = allBanners.find(b => b.id === id);
+  await deleteBanner(id);
+
+  if (bannerToDelete) {
+    const remaining = allBanners
+      .filter(b => b.type === bannerToDelete.type && b.id !== id)
+      .sort((a, b) => (a.sortOrder || 1) - (b.sortOrder || 1));
+
+    for (let i = 0; i < remaining.length; i++) {
+      const item = remaining[i];
+      const newSortOrder = i + 1;
+      if (item.id && item.sortOrder !== newSortOrder) {
+        await updateBanner(item.id, { sortOrder: newSortOrder });
+      }
+    }
+  }
+};
+
+export const subscribeProducts = (callback: (products: Product[]) => void) => {
+  return onSnapshot(collection(db, 'products'), (snapshot) => {
+    const dbProducts = snapshot.docs.map(doc => {
+      const data = doc.data();
+      return {
+        id: doc.id,
+        ...data,
+        createdAt: toSafeDate(data.createdAt)
+      };
+    }) as Product[];
+
+    dbProducts.sort((a, b) => {
+      const tA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const tB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return tB - tA;
+    });
+
+    const combined = [...dbProducts];
+    defaultProductsList.forEach(dp => {
+      if (!combined.some(p => p.id === dp.id || p.name.toLowerCase() === dp.name.toLowerCase())) {
+        combined.push(dp);
+      }
+    });
+
+    callback(combined);
+  }, (err) => {
+    console.error("Error subscribing to products:", err);
+  });
+};
+
+export const incrementBannerViews = async (id: string): Promise<void> => {
+  if (!id) return;
+  try {
+    const docRef = doc(db, 'banners', id);
+    await updateDoc(docRef, {
+      viewsCount: increment(1)
+    });
+  } catch (err) {
+    console.error("Error incrementing banner views:", err);
+  }
+};
+
+
+
+

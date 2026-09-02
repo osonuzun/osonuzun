@@ -1,0 +1,101 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper functions
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'osonuzun@gmail.com' ||
+        request.auth.token.email == 'admin@gmail.com' ||
+        request.auth.token.email == 'azizbekf19@gmail.com' ||
+        request.auth.token.email == 'uzunmarket@gmail.com'
+      );
+    }
+
+    // Public read collections (Catalog, Stores, Banners, Categories)
+    match /products/{productId} {
+      allow read: if true;
+      allow create, update, delete: if isSignedIn();
+    }
+
+    match /stores/{storeId} {
+      allow read: if true;
+      allow create, update, delete: if isSignedIn();
+    }
+
+    match /categories/{categoryId} {
+      allow read: if true;
+      allow create, update, delete: if isSignedIn();
+    }
+
+    match /banners/{bannerId} {
+      allow read: if true;
+      allow create, update, delete: if isSignedIn();
+    }
+
+    // Orders & Ratings
+    match /orders/{orderId} {
+      allow read: if true;
+      allow create: if request.resource.data.totalAmount is number
+                    && request.resource.data.items is list;
+      allow update: if true;
+      allow delete: if isSignedIn();
+    }
+
+    match /ratings/{ratingId} {
+      allow read: if true;
+      allow create, update: if true;
+      allow delete: if isSignedIn();
+    }
+
+    // User Profiles & Auth records
+    match /users/{userId} {
+      allow read: if true;
+      allow create, update: if isSignedIn() || userId == request.auth.uid;
+      allow delete: if isAdmin();
+    }
+
+    match /courierUsers/{courierId} {
+      allow read: if true;
+      allow write: if isSignedIn();
+    }
+
+    match /sub_admins/{subAdminId} {
+      allow read: if true;
+      allow write: if isSignedIn();
+    }
+
+    match /subAdmins/{subAdminId} {
+      allow read: if true;
+      allow write: if isSignedIn();
+    }
+
+    match /settings/{settingId} {
+      allow read: if true;
+      allow write: if isSignedIn();
+    }
+
+    match /adminSettings/{settingId} {
+      allow read: if true;
+      allow write: if isSignedIn();
+    }
+
+    // Support Chat
+    match /chats/{chatId} {
+      allow read, write: if true;
+
+      match /messages/{messageId} {
+        allow read, write: if true;
+      }
+    }
+  }
+}
+
+

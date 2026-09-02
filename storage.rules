@@ -1,0 +1,44 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Helper function
+    function isImage() {
+      return request.resource.contentType.matches('image/.*');
+    }
+    
+    function isValidSize(maxMb) {
+      return request.resource.size < maxMb * 1024 * 1024;
+    }
+
+    // Products images: public read, authenticated or validated image upload
+    match /products/{allPaths=**} {
+      allow read: if true;
+      allow write: if isImage() && isValidSize(5);
+    }
+
+    // Banner images
+    match /banners/{allPaths=**} {
+      allow read: if true;
+      allow write: if isImage() && isValidSize(5);
+    }
+
+    // Payment Receipts (Checks)
+    match /receipts/{allPaths=**} {
+      allow read: if true;
+      allow write: if isImage() && isValidSize(10);
+    }
+
+    // Customer support & courier chats
+    match /chats/{allPaths=**} {
+      allow read: if true;
+      allow write: if isImage() && isValidSize(5);
+    }
+
+    // Fallback for other general images
+    match /{allPaths=**} {
+      allow read: if true;
+      allow write: if isImage() && isValidSize(10);
+    }
+  }
+}
+

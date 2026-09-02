@@ -1,0 +1,48 @@
+{
+  "id": "uzunshop-pwa",
+  "name": "UZUNSHOP",
+  "short_name": "UZUNSHOP",
+  "description": "UZUNSHOP - Mahsulot va buyurtmalarni tez va qulay yetkazib berish xizmati platformasi.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#ffffff",
+  "theme_color": "#0284c7",
+  "lang": "uz",
+  "categories": ["shopping", "food", "lifestyle"],
+  "icons": [
+    {
+      "src": "/logo.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Bosh sahifa",
+      "short_name": "Bosh",
+      "url": "/",
+      "icons": [{ "src": "/logo.svg", "sizes": "192x192" }]
+    },
+    {
+      "name": "Savatcha",
+      "short_name": "Savatcha",
+      "url": "/cart",
+      "icons": [{ "src": "/logo.svg", "sizes": "192x192" }]
+    },
+    {
+      "name": "Kuryer paneli",
+      "short_name": "Kuryer",
+      "url": "/courierpage",
+      "icons": [{ "src": "/logo.svg", "sizes": "192x192" }]
+    }
+  ]
+}
