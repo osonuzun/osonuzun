@@ -3016,6 +3016,7 @@ const AdminPage: React.FC = () => {
   const [storeImagePreviews, setStoreImagePreviews] = useState<string[]>([]);
   const [storeType, setStoreType] = useState<'restaurant'|'cafe'|'shop'>('restaurant');
   const [storeHours, setStoreHours] = useState('');
+  const [storeSortOrder, setStoreSortOrder] = useState<number>(1); // Tartib raqami (1, 2, 3...)
   const [storeTransportTypes, setStoreTransportTypes] = useState<string[]>(['Velo', 'Skuter', 'Moto', 'Avto']); // Transport turlari
   const [storeDeliveryFee, setStoreDeliveryFee] = useState('');
   const [storeUseStandardDelivery, setStoreUseStandardDelivery] = useState<boolean>(true);
@@ -4164,6 +4165,7 @@ const AdminPage: React.FC = () => {
     setStoreUseStandardDelivery(true);
     setStoreCommissionPercent('');
     setStoreUseStandardPercent(true);
+    setStoreSortOrder(1);
     setStoreTransportTypes(['Velo', 'Skuter', 'Moto', 'Avto']);
     setStoreLocation(null);
     setStoreImages([]);
@@ -4233,6 +4235,7 @@ const AdminPage: React.FC = () => {
         listName: storeListName.trim().slice(0, 16),
         idStart: startFormatted,
         idStop: stopFormatted,
+        sortOrder: Math.max(1, Number(storeSortOrder) || 1),
         transportTypes: storeTransportTypes.length > 0 ? storeTransportTypes : ['Velo', 'Skuter', 'Moto', 'Avto'],
         allowCash: storeAllowCash,
         allowCard: storeAllowCard,
@@ -6947,6 +6950,21 @@ const AdminPage: React.FC = () => {
                       />
                     </div>
 
+                    {/* Tartib raqami (Sort Order) */}
+                    <div className="form-group">
+                      <label className="form-label" style={{ fontWeight: 600, color: '#f8fafc' }}>🔢 Tartib raqami (1, 2, 3...)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={999}
+                        className="form-input"
+                        placeholder="1"
+                        value={storeSortOrder}
+                        onChange={e => setStoreSortOrder(Math.max(1, parseInt(e.target.value, 10) || 1))}
+                        style={{ background: '#1e293b', color: '#38bdf8', fontWeight: 700 }}
+                      />
+                    </div>
+
                     {/* 6. izoh (max 128) */}
                     <div className="form-group" style={{ gridColumn: '1 / -1' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
@@ -7419,6 +7437,7 @@ const AdminPage: React.FC = () => {
                     <thead>
                       <tr>
                         <th>#</th>
+                        <th>Tartib</th>
                         <th>Nomi</th>
                         <th>Transport</th>
                         <th>Egasi</th>
@@ -7441,6 +7460,20 @@ const AdminPage: React.FC = () => {
                           title="Do'kon ma'lumotlarini ko'rish uchun bosing"
                         >
                           <td style={{ color: 'var(--text-muted)', fontSize: 13 }}>{i + 1}</td>
+                          <td>
+                            <span style={{
+                              display: 'inline-block',
+                              padding: '2px 8px',
+                              borderRadius: 6,
+                              background: 'rgba(56, 189, 248, 0.15)',
+                              color: '#38bdf8',
+                              fontWeight: 800,
+                              fontSize: 12,
+                              border: '1px solid rgba(56, 189, 248, 0.3)'
+                            }}>
+                              #{s.sortOrder !== undefined ? s.sortOrder : i + 1}
+                            </span>
+                          </td>
                           <td style={{ fontWeight: 700, color: '#f8fafc' }}>
                             <span>🏪 {s.name}</span>
                           </td>

@@ -1351,9 +1351,46 @@ export const updateOrderRating = async (orderId: string, rating: number, comment
 // ============ STORES ============
 export const defaultStoresList: Store[] = [];
 
+/**
+ * Re-orders stores when a new store is added or an existing store's sortOrder is modified.
+ * If targetOrder is specified (e.g. 1), existing stores with sortOrder >= targetOrder are shifted up (+1).
+ */
+export const reorderStoresOnInsertOrUpdate = async (targetOrder: number, excludeStoreId?: string): Promise<void> => {
+  if (!targetOrder || targetOrder < 1) return;
+  try {
+    const snapshot = await getDocs(collection(db, 'stores'));
+    const batch = writeBatch(db);
+    let count = 0;
+
+    snapshot.docs.forEach(docSnap => {
+      if (excludeStoreId && docSnap.id === excludeStoreId) return;
+      const data = docSnap.data();
+      const currentOrder = typeof data.sortOrder === 'number' ? data.sortOrder : 999;
+      if (currentOrder >= targetOrder) {
+        batch.update(docSnap.ref, {
+          sortOrder: currentOrder + 1,
+          updatedAt: serverTimestamp()
+        });
+        count++;
+      }
+    });
+
+    if (count > 0) {
+      await batch.commit();
+    }
+  } catch (err) {
+    console.error("Error shifting store sortOrders:", err);
+  }
+};
+
 export const addStore = async (store: Omit<Store, 'id' | 'createdAt'>): Promise<string> => {
+  const targetOrder = typeof store.sortOrder === 'number' ? store.sortOrder : 1;
+  // Shift any existing stores with sortOrder >= targetOrder
+  await reorderStoresOnInsertOrUpdate(targetOrder);
+
   const cleanData = cleanForInsert({
     ...store,
+    sortOrder: targetOrder,
     createdAt: serverTimestamp()
   });
   const docRef = await addDoc(collection(db, 'stores'), cleanData);
@@ -1368,6 +1405,7 @@ export const getStores = async (): Promise<Store[]> => {
       return {
         id: d.id,
         ...data,
+        sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 999,
         allowCash: data.allowCash !== undefined ? Boolean(data.allowCash) : true,
         allowCard: data.allowCard !== undefined ? Boolean(data.allowCard) : true,
         createdAt: toSafeDate(data.createdAt)
@@ -1375,6 +1413,9 @@ export const getStores = async (): Promise<Store[]> => {
     }) as Store[];
 
     dbStores.sort((a, b) => {
+      const orderA = a.sortOrder !== undefined ? a.sortOrder : 999;
+      const orderB = b.sortOrder !== undefined ? b.sortOrder : 999;
+      if (orderA !== orderB) return orderA - orderB;
       const tA = toSafeDate(a.createdAt)?.getTime() || 0;
       const tB = toSafeDate(b.createdAt)?.getTime() || 0;
       return tB - tA;
@@ -1413,6 +1454,7 @@ export const subscribeStores = (callback: (stores: Store[]) => void) => {
       return {
         id: d.id,
         ...data,
+        sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 999,
         allowCash: data.allowCash !== undefined ? Boolean(data.allowCash) : true,
         allowCard: data.allowCard !== undefined ? Boolean(data.allowCard) : true,
         createdAt: toSafeDate(data.createdAt)
@@ -1420,6 +1462,9 @@ export const subscribeStores = (callback: (stores: Store[]) => void) => {
     }) as Store[];
 
     dbStores.sort((a, b) => {
+      const orderA = a.sortOrder !== undefined ? a.sortOrder : 999;
+      const orderB = b.sortOrder !== undefined ? b.sortOrder : 999;
+      if (orderA !== orderB) return orderA - orderB;
       const tA = toSafeDate(a.createdAt)?.getTime() || 0;
       const tB = toSafeDate(b.createdAt)?.getTime() || 0;
       return tB - tA;
@@ -1488,6 +1533,17 @@ export const deleteStore = async (storeId: string) => {
 export const updateStore = async (storeId: string, store: Partial<Store>) => {
   try {
     const docRef = doc(db, 'stores', storeId);
+    
+    // If sortOrder is explicitly updated, shift other stores if needed
+    if (typeof store.sortOrder === 'number' && store.sortOrder >= 1) {
+      // Check current store's existing sortOrder
+      const currentDoc = await getDoc(docRef);
+      const existingOrder = currentDoc.exists() ? currentDoc.data()?.sortOrder : null;
+      if (existingOrder !== store.sortOrder) {
+        await reorderStoresOnInsertOrUpdate(store.sortOrder, storeId);
+      }
+    }
+
     const { createdAt, id, ...rest } = store;
     const storeToUpdate: Record<string, any> = {
       ...rest,
