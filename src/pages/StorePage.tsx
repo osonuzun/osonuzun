@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import ExcelImportModal from '../components/ExcelImportModal';
 import { isStoreOpen, getStoreTimingDetails } from '../components/StoresSection';
+import { ensureAuth } from '../firebase/auth';
 import { updateProduct } from '../firebase/firestore';
 import {
   subscribeAllOrders, getStores, getProductsByStore, updateOrderPreparationStatus, getCategories, updateStore,
@@ -73,12 +74,10 @@ const StoreProductDetailModal: React.FC<{
     setSubmitting(true);
     try {
       const pendingObj = {
-        ...product.pendingEdit,
         price: pNum,
         requestedAt: new Date().toISOString()
       };
       await updateProduct(product.id, {
-        ...product,
         pendingEdit: pendingObj
       });
       toast.success("Narx o'zgarishi ADMINga yuborildi! ✅");
@@ -92,25 +91,18 @@ const StoreProductDetailModal: React.FC<{
     }
   };
 
-  const handleSendAvailableToAdmin = async () => {
+  const handleUpdateAvailability = async (newVal: boolean) => {
     if (!product.id) return;
     setSubmitting(true);
     try {
-      const pendingObj = {
-        ...product.pendingEdit,
-        isAvailable: editedIsAvailable,
-        requestedAt: new Date().toISOString()
-      };
       await updateProduct(product.id, {
-        ...product,
-        pendingEdit: pendingObj
+        isAvailable: newVal
       });
-      toast.success("Mavjudlik o'zgarishi ADMINga yuborildi! ✅");
-      setIsEditingAvailable(false);
+      toast.success(newVal ? "Mahsulot holati: Mavjud ✅ (Mijozlar buyurtma bera oladi)" : "Mahsulot holati: Tugagan 🔴 (Sotuvdan olindi)");
       await onRefresh();
     } catch (err) {
-      console.error("Error sending edit to admin:", err);
-      toast.error("So'rov yuborishda xatolik yuz berdi");
+      console.error("Error updating availability:", err);
+      toast.error("Mavjudlikni yangilashda xatolik yuz berdi");
     } finally {
       setSubmitting(false);
     }
@@ -121,7 +113,6 @@ const StoreProductDetailModal: React.FC<{
     setSubmitting(true);
     try {
       await updateProduct(product.id, {
-        ...product,
         pendingEdit: null
       });
       toast.success("O'zgarish so'rovi bekor qilindi");
@@ -184,15 +175,15 @@ const StoreProductDetailModal: React.FC<{
         </div>
 
         {/* 6. Narx section */}
-        <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: 12, marginBottom: 12 }}>
+        <div style={{ background: '#f8fafc', border: product.pendingEdit?.price !== undefined ? '1px solid #ef4444' : '1px solid #e2e8f0', borderRadius: 12, padding: 12, marginBottom: 12 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
             <span style={{ fontSize: 12, fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Narxi</span>
             {!isEditingPrice ? (
               <button
                 onClick={() => setIsEditingPrice(true)}
-                style={{ background: 'rgba(2, 132, 199, 0.1)', color: '#0284c7', border: '1px solid #0284c7', borderRadius: 6, padding: '3px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4 }}
+                style={{ background: 'rgba(2, 132, 199, 0.1)', color: '#0284c7', border: '1px solid #0284c7', borderRadius: 6, padding: '4px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4 }}
               >
-                <Edit3 size={12}/> Tahrirlash
+                <Edit3 size={12}/> Narxni o'zgartirish
               </button>
             ) : (
               <button
@@ -205,23 +196,29 @@ const StoreProductDetailModal: React.FC<{
           </div>
 
           {isEditingPrice ? (
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <div style={{ position: 'relative', flex: 1 }}>
-                <input
-                  type="number"
-                  value={editedPrice}
-                  onChange={e => setEditedPrice(e.target.value)}
-                  style={{ width: '100%', background: '#ffffff', border: '1px solid #0284c7', borderRadius: 8, padding: '6px 10px', color: '#059669', fontWeight: 800, fontSize: 14 }}
-                />
-                <span style={{ position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)', color: '#64748b', fontSize: 12, fontWeight: 700 }}>so'm</span>
+            <div>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <div style={{ position: 'relative', flex: 1 }}>
+                  <input
+                    type="number"
+                    value={editedPrice}
+                    onChange={e => setEditedPrice(e.target.value)}
+                    placeholder="Masalan: 18000"
+                    style={{ width: '100%', background: '#ffffff', border: '1px solid #0284c7', borderRadius: 8, padding: '7px 10px', color: '#0f172a', fontWeight: 800, fontSize: 14 }}
+                  />
+                  <span style={{ position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)', color: '#64748b', fontSize: 12, fontWeight: 700 }}>so'm</span>
+                </div>
+                <button
+                  onClick={handleSendPriceToAdmin}
+                  disabled={submitting}
+                  style={{ background: '#0284c7', color: '#fff', border: 'none', borderRadius: 8, padding: '7px 14px', fontSize: 12, fontWeight: 800, cursor: 'pointer', whiteSpace: 'nowrap' }}
+                >
+                  {submitting ? 'Yuborilmoqda...' : 'ADMINga yuborish'}
+                </button>
               </div>
-              <button
-                onClick={handleSendPriceToAdmin}
-                disabled={submitting}
-                style={{ background: '#0284c7', color: '#fff', border: 'none', borderRadius: 8, padding: '6px 12px', fontSize: 12, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap' }}
-              >
-                {submitting ? '...' : 'ADMINga yuborish'}
-              </button>
+              <p style={{ margin: '6px 0 0 0', fontSize: 11, color: '#64748b' }}>
+                💡 Narx o'zgarishi adminga yuboriladi va admin tasdiqlagach butun tizimda yangilanadi.
+              </p>
             </div>
           ) : (
             <div>
@@ -230,76 +227,85 @@ const StoreProductDetailModal: React.FC<{
               </div>
 
               {product.pendingEdit?.price !== undefined && (
-                <div style={{ marginTop: 6, background: 'rgba(245, 158, 11, 0.12)', border: '1px solid rgba(245, 158, 11, 0.4)', borderRadius: 6, padding: '4px 8px', fontSize: 12, color: '#b45309', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <Clock size={13} /> O'zgarish kutilmoqda: {product.pendingEdit.price.toLocaleString()} so'm
+                <div style={{ marginTop: 6, background: 'rgba(239, 68, 68, 0.08)', border: '1px solid #ef4444', borderRadius: 8, padding: '6px 10px', fontSize: 12, color: '#b91c1c', fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Clock size={14} /> Admin tasdiqlashi kutilmoqda: <strong>{product.pendingEdit.price.toLocaleString()} so'm</strong>
+                  </span>
+                  <button
+                    onClick={handleCancelPending}
+                    disabled={submitting}
+                    style={{ background: 'none', border: 'none', color: '#dc2626', fontSize: 11, fontWeight: 700, textDecoration: 'underline', cursor: 'pointer', padding: 0 }}
+                  >
+                    Bekor qilish
+                  </button>
                 </div>
               )}
             </div>
           )}
         </div>
 
-        {/* 7. Mavjudligi section */}
+        {/* 7. Mavjudligi section (Direct real-time selection, no admin needed) */}
         <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 12, padding: 12, marginBottom: 16 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-            <span style={{ fontSize: 12, fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Mavjudligi</span>
-            {!isEditingAvailable ? (
-              <button
-                onClick={() => setIsEditingAvailable(true)}
-                style={{ background: 'rgba(2, 132, 199, 0.1)', color: '#0284c7', border: '1px solid #0284c7', borderRadius: 6, padding: '3px 10px', fontSize: 11, fontWeight: 700, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 4 }}
-              >
-                <Edit3 size={12}/> Tahrirlash
-              </button>
-            ) : (
-              <button
-                onClick={() => setIsEditingAvailable(false)}
-                style={{ background: '#e2e8f0', color: '#64748b', border: 'none', borderRadius: 6, padding: '3px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
-              >
-                Bekor qilish
-              </button>
-            )}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>Mavjudligi (Real-vaqt)</span>
+            <span style={{ fontSize: 11, color: '#10b981', fontWeight: 600 }}>Avtomatik saqlanadi ⚡</span>
           </div>
 
-          {isEditingAvailable ? (
-            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-              <select
-                value={editedIsAvailable ? 'true' : 'false'}
-                onChange={e => setEditedIsAvailable(e.target.value === 'true')}
-                style={{ flex: 1, background: '#ffffff', border: '1px solid #0284c7', borderRadius: 8, padding: '6px 10px', color: editedIsAvailable ? '#059669' : '#dc2626', fontWeight: 800, fontSize: 13 }}
-              >
-                <option value="true">Mavjud ✅ (Sotuvda bor)</option>
-                <option value="false">Tugagan 🔴 (Sotuvda yo'q)</option>
-              </select>
-              <button
-                onClick={handleSendAvailableToAdmin}
-                disabled={submitting}
-                style={{ background: '#0284c7', color: '#fff', border: 'none', borderRadius: 8, padding: '6px 12px', fontSize: 12, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap' }}
-              >
-                {submitting ? '...' : 'ADMINga yuborish'}
-              </button>
-            </div>
-          ) : (
-            <div>
-              <span style={{
-                fontSize: 12,
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => handleUpdateAvailability(true)}
+              style={{
+                padding: '10px 12px',
+                borderRadius: 8,
+                border: product.isAvailable !== false ? '2px solid #10b981' : '1px solid #cbd5e1',
+                background: product.isAvailable !== false ? 'rgba(16, 185, 129, 0.15)' : '#ffffff',
+                color: product.isAvailable !== false ? '#065f46' : '#64748b',
                 fontWeight: 800,
-                color: product.isAvailable !== false ? '#059669' : '#dc2626',
-                background: product.isAvailable !== false ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)',
-                padding: '4px 10px',
-                borderRadius: 6,
-                display: 'inline-block'
-              }}>
-                {product.isAvailable !== false ? 'Mavjud ✅' : 'Tugagan 🔴'}
-              </span>
+                fontSize: 13,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                transition: 'all 0.15s ease'
+              }}
+            >
+              <CheckCircle size={16} color={product.isAvailable !== false ? '#10b981' : '#94a3b8'} />
+              Mavjud ✅
+            </button>
 
-              {product.pendingEdit?.isAvailable !== undefined && (
-                <div style={{ marginTop: 6, background: 'rgba(245, 158, 11, 0.12)', border: '1px solid rgba(245, 158, 11, 0.4)', borderRadius: 6, padding: '4px 8px', fontSize: 12, color: '#b45309', fontWeight: 700, display: 'block' }}>
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <Clock size={13} /> O'zgarish kutilmoqda: {product.pendingEdit.isAvailable ? 'Mavjud ✅' : 'Tugagan 🔴'}
-                  </span>
-                </div>
-              )}
-            </div>
-          )}
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => handleUpdateAvailability(false)}
+              style={{
+                padding: '10px 12px',
+                borderRadius: 8,
+                border: product.isAvailable === false ? '2px solid #ef4444' : '1px solid #cbd5e1',
+                background: product.isAvailable === false ? 'rgba(239, 68, 68, 0.15)' : '#ffffff',
+                color: product.isAvailable === false ? '#991b1b' : '#64748b',
+                fontWeight: 800,
+                fontSize: 13,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                transition: 'all 0.15s ease'
+              }}
+            >
+              <AlertCircle size={16} color={product.isAvailable === false ? '#ef4444' : '#94a3b8'} />
+              Mavjud emas 🔴
+            </button>
+          </div>
+
+          <p style={{ margin: '8px 0 0 0', fontSize: 11, color: '#64748b', lineHeight: 1.4 }}>
+            {product.isAvailable !== false
+              ? '✅ Hozir sotuvda mavjud: butun tizimda mijozlar buyurtma bera oladi.'
+              : '🔴 Hozir tugagan: tizimda avtomatik "Tugagan" deb saqlanadi va mijozlar buyurtma bera olmaydi.'}
+          </p>
         </div>
 
         {/* Action Buttons */}
@@ -371,6 +377,7 @@ const StorePage: React.FC = () => {
   // Auto-request background notification permissions on login/mount
   useEffect(() => {
     requestNotificationPermission();
+    ensureAuth();
   }, []);
 
   // Modals & Alerts
@@ -1482,11 +1489,15 @@ const StorePage: React.FC = () => {
                           <span style={{ fontSize: 11, fontWeight: 800, color: '#0284c7', background: 'rgba(2, 132, 199, 0.1)', padding: '1px 6px', borderRadius: 6, fontFamily: 'monospace' }}>
                             ID: #{displayId}
                           </span>
-                          {hasPending && (
+                          {product.pendingEdit?.price !== undefined ? (
+                            <span style={{ fontSize: 10, fontWeight: 800, color: '#b91c1c', background: 'rgba(239, 68, 68, 0.12)', border: '1px solid #ef4444', padding: '2px 7px', borderRadius: 6, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                              🔴 Narx so'rovi: {product.pendingEdit.price.toLocaleString()} so'm
+                            </span>
+                          ) : hasPending ? (
                             <span style={{ fontSize: 10, fontWeight: 800, color: '#b45309', background: 'rgba(245, 158, 11, 0.15)', border: '1px solid rgba(245, 158, 11, 0.4)', padding: '1px 6px', borderRadius: 6 }}>
                               ⏳ O'zgarish kutilmoqda
                             </span>
-                          )}
+                          ) : null}
                         </div>
 
                         <div style={{ fontSize: 11, color: '#64748b', marginTop: 3, wordBreak: 'break-word' }}>
@@ -1499,19 +1510,39 @@ const StorePage: React.FC = () => {
                           {product.price?.toLocaleString()} so'm
                         </div>
 
-                        <div
+                        <button
+                          type="button"
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            if (!product.id) return;
+                            const nextVal = !isAvail;
+                            try {
+                              await updateProduct(product.id, { isAvailable: nextVal });
+                              toast.success(nextVal ? `"${product.name}" mavjud deb belgilandi ✅` : `"${product.name}" tugagan deb belgilandi 🔴`);
+                              refreshStoreProducts();
+                            } catch (err) {
+                              console.error(err);
+                              toast.error("Holatni yangilashda xato yuz berdi");
+                            }
+                          }}
+                          title="Real-vaqtda almashtirish uchun bosing (Mijozlar uchun darhol saqlanadi)"
                           style={{
                             fontSize: 11,
                             background: isAvail ? 'rgba(16, 185, 129, 0.12)' : 'rgba(220, 38, 38, 0.12)',
                             color: isAvail ? '#059669' : '#dc2626',
                             padding: '4px 10px',
                             borderRadius: 8,
-                            border: isAvail ? '1px solid rgba(16, 185, 129, 0.3)' : '1px solid rgba(220, 38, 38, 0.3)',
-                            fontWeight: 700
+                            border: isAvail ? '1px solid rgba(16, 185, 129, 0.4)' : '1px solid rgba(220, 38, 38, 0.4)',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            transition: 'all 0.15s ease'
                           }}
                         >
-                          {isAvail ? 'Mavjud' : 'Tugagan'}
-                        </div>
+                          {isAvail ? 'Mavjud ✅' : 'Tugagan 🔴'}
+                        </button>
                       </div>
 
                     </div>

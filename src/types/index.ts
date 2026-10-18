@@ -190,6 +190,7 @@ export interface Store {
   type?: 'restaurant' | 'cafe' | 'shop';
   hours?: string;
   manualStatus?: 'open' | 'closed' | 'auto';
+  isForceClosed?: boolean; // Do'konni majburlab yopish (mijozlarga login/nologin ko'rinmaydi)
   sortOrder?: number;    // Tartib raqami (admin belgilaydi)
   deliveryFee?: number;  // Alohida yetkazib berish narxi (so'm)
   useStandardDelivery?: boolean; // Standart narxdan foydalanish (true = tizim standart narxi bilan tenglashadi)

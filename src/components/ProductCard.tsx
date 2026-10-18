@@ -122,6 +122,29 @@ const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0, onClick, 
           </div>
         )}
 
+        {/* Narx rasmning pastki chap burchagiga yopishadi (fonsiz, #0ea5e9 rangida, oq soya bilan) */}
+        <div
+          className="product-card-price"
+          style={{
+            position: 'absolute',
+            bottom: 8,
+            left: 8,
+            background: 'transparent',
+            color: '#0ea5e9',
+            fontSize: 13,
+            fontWeight: 800,
+            padding: 0,
+            boxShadow: 'none',
+            textShadow: '0 1px 3px rgba(255, 255, 255, 0.95), 0 0 6px rgba(255, 255, 255, 0.85)',
+            letterSpacing: '0.2px',
+            zIndex: 4,
+            whiteSpace: 'nowrap',
+            lineHeight: 1.2
+          }}
+        >
+          {displayPrice}
+        </div>
+
         {/* Savatga solish button / boshqaruvi rasm ustida o'ng pastki burchakda */}
         <div className="product-card-actions">
           {!isAvailable ? (
@@ -167,22 +190,36 @@ const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0, onClick, 
 
       {/* Body */}
       <div className="product-card-body">
-        {/* ID va Kategoriya (ID Kategoriya OLDIDAN) */}
+        {/* ID va Kategoriya bir qatorga joylashadi, papka icon olib tashlangan */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
-          <span style={{ fontSize: 10, fontWeight: 800, color: '#38bdf8', background: 'rgba(56, 189, 248, 0.15)', padding: '1px 6px', borderRadius: 4, fontFamily: 'monospace' }}>
+          <span style={{ fontSize: 10, fontWeight: 800, color: '#38bdf8', background: 'rgba(56, 189, 248, 0.15)', padding: '1px 6px', borderRadius: 4, fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
             ID: #{product.productCode || formatProductId(product.id)}
           </span>
           {(product.categoryName || (product.type && product.type !== 'ovqat' && product.type !== 'ichimlik' && product.type !== 'desert')) && (
-            <span style={{ fontSize: 10, fontWeight: 700, color: '#c084fc', background: 'rgba(192, 132, 252, 0.15)', padding: '1px 6px', borderRadius: 4 }}>
-              📁 {product.categoryName || product.type}
+            <span style={{ fontSize: 10, fontWeight: 700, color: '#c084fc', background: 'rgba(192, 132, 252, 0.15)', padding: '1px 6px', borderRadius: 4, whiteSpace: 'nowrap' }}>
+              {product.categoryName || product.type}
             </span>
           )}
         </div>
 
-        {/* 1-qator: Nomi va Narxi */}
-        <div className="product-card-line1" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 6 }}>
-          <div className="product-card-name" style={{ margin: 0, flex: 1 }}>{product.name || 'Noma\'lum'}</div>
-          <div className="product-card-price" style={{ flexShrink: 0 }}>{displayPrice}</div>
+        {/* Mahsulot nomi: shrifti sal kichiklashgan (12.5px), to'liq chiqarilgan */}
+        <div className="product-card-line1" style={{ display: 'block', width: '100%' }}>
+          <div
+            className="product-card-name"
+            style={{
+              margin: 0,
+              width: '100%',
+              display: 'block',
+              overflow: 'visible',
+              wordBreak: 'break-word',
+              whiteSpace: 'normal',
+              lineHeight: 1.35,
+              fontSize: 12.5,
+              fontWeight: 700,
+            }}
+          >
+            {product.name || 'Noma\'lum'}
+          </div>
         </div>
       </div>
     </div>

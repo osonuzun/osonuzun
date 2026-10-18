@@ -1476,14 +1476,14 @@ body {
 }
 
 .product-card-name {
-  font-size: 14px;
+  font-size: 12.5px;
   font-weight: 700;
   color: var(--text-primary);
-  line-height: 1.2;
-  display: -webkit-box;
-  -webkit-line-clamp: 1;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  line-height: 1.35;
+  display: block;
+  overflow: visible;
+  word-break: break-word;
+  white-space: normal;
 }
 
 .product-card-actions {
@@ -2189,3 +2189,22 @@ body {
 .products-grid .product-card:nth-child(6) { animation-delay: 300ms; }
 .products-grid .product-card:nth-child(7) { animation-delay: 360ms; }
 .products-grid .product-card:nth-child(8) { animation-delay: 420ms; }
+
+/* Gentle Panorama Store Card Left-to-Right Slide Animation */
+@keyframes storeImgSlideOutRight {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes storeImgSlideInLeft {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(0%);
+  }
+}

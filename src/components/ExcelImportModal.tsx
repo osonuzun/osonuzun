@@ -435,20 +435,34 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
         );
 
         const prodData: Omit<Product, 'id' | 'createdAt'> & { id?: string } = {
-          id: existingProd?.id,
+          ...(existingProd?.id ? { id: existingProd.id } : {}),
           storeId,
-          categoryId: catId || undefined,
           categoryName: catNameTrim,
           productCode: prodCode,
           name: row.name,
           price: row.price,
-          comment: row.comment || undefined,
-          description: row.comment || row.name,
-          imageFileName: row.imageFileName || undefined,
-          imageUrl: row.imageUrl || existingProd?.imageUrl || undefined,
+          comment: row.comment || existingProd?.comment || '',
+          description: row.comment || existingProd?.description || row.name,
           type: 'ovqat',
           isAvailable: row.isAvailable
         };
+
+        if (catId) {
+          prodData.categoryId = catId;
+        } else if (existingProd?.categoryId) {
+          prodData.categoryId = existingProd.categoryId;
+        }
+
+        if (row.imageFileName) {
+          prodData.imageFileName = row.imageFileName;
+        } else if (existingProd?.imageFileName) {
+          prodData.imageFileName = existingProd.imageFileName;
+        }
+
+        const finalImageUrl = row.imageUrl || existingProd?.imageUrl;
+        if (finalImageUrl) {
+          prodData.imageUrl = finalImageUrl;
+        }
 
         itemsToBatch.push(prodData);
       }

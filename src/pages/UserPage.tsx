@@ -340,6 +340,16 @@ const UserPage: React.FC = () => {
     setFilteredProducts(result);
   }, [products, selectedStoreId, activeCategory, searchQuery, sortBy]);
 
+  // Auto-deselect if store becomes force closed
+  useEffect(() => {
+    if (selectedStoreId) {
+      const cur = stores.find(s => s.id === selectedStoreId);
+      if (cur?.isForceClosed) {
+        setSelectedStoreId(null);
+      }
+    }
+  }, [selectedStoreId, stores]);
+
   const loadStores = async () => {
     try { setStores(await getStores()); }
     catch { console.error('Store load error'); }

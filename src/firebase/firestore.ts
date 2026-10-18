@@ -22,6 +22,7 @@ import {
   DocumentData
 } from 'firebase/firestore';
 import { db } from './config';
+import { ensureAuth } from './auth';
 import { Product, CourierUser, Order, Store, CartItem, Message, Chat, Category, AdminSettings, SubAdmin, UserProfile, BannerItem, ServiceBoundaryConfig, LatLngPoint } from '../types';
 import { generateCustomOrderId } from '../utils/orderUtils';
 import { formatUzPhone } from '../utils/validators';
@@ -635,18 +636,32 @@ export const resolvePasswordReset = async (uid: string): Promise<void> => {
 export const defaultProductsList: Product[] = [];
 
 export const addProduct = async (product: Omit<Product, 'id' | 'createdAt'>) => {
+  const cleanData = cleanForInsert(product as Record<string, any>);
   const docRef = await addDoc(collection(db, 'products'), {
-    ...product,
+    ...cleanData,
     createdAt: serverTimestamp()
   });
   return docRef.id;
 };
 
-// Optimized Store-Scoped Query: Fetches only products belonging to a specific store
-export const getProductsByStore = async (storeId: string, limitCount?: number): Promise<Product[]> => {
+// Optimized Store-Scoped Query: Fetches all products belonging to a specific store (matching either store doc ID or store kodi)
+export const getProductsByStore = async (storeId: string, limitCount?: number, storeKodi?: string | number): Promise<Product[]> => {
   if (!storeId) return [];
   try {
-    const constraints: any[] = [where('storeId', '==', storeId)];
+    const storeIds: (string | number)[] = [storeId];
+    if (storeKodi !== undefined && storeKodi !== null && String(storeKodi).trim() !== '') {
+      const strKodi = String(storeKodi).trim();
+      if (!storeIds.includes(strKodi)) storeIds.push(strKodi);
+      const numKodi = Number(storeKodi);
+      if (!isNaN(numKodi) && !storeIds.includes(numKodi)) storeIds.push(numKodi);
+    }
+
+    const constraints: any[] = [];
+    if (storeIds.length === 1) {
+      constraints.push(where('storeId', '==', storeIds[0]));
+    } else {
+      constraints.push(where('storeId', 'in', storeIds));
+    }
     if (limitCount && limitCount > 0) {
       constraints.push(limit(limitCount));
     }
@@ -779,12 +794,15 @@ export const batchImportProducts = async (
     const batch = writeBatch(db);
 
     for (const item of chunk) {
+      const { id, ...dataToSave } = item;
+      // Sanitize fields: strip out any undefined values so Firestore WriteBatch.set never throws!
+      const cleanData = cleanForInsert(dataToSave as Record<string, any>);
+
       if (item.id) {
         // Update existing document
         const ref = doc(db, 'products', item.id);
-        const { id, ...dataToSave } = item;
         batch.set(ref, {
-          ...dataToSave,
+          ...cleanData,
           storeId,
           updatedAt: serverTimestamp()
         }, { merge: true });
@@ -792,9 +810,8 @@ export const batchImportProducts = async (
       } else {
         // Create new document reference
         const ref = doc(collection(db, 'products'));
-        const { id, ...dataToSave } = item;
         batch.set(ref, {
-          ...dataToSave,
+          ...cleanData,
           storeId,
           createdAt: serverTimestamp()
         });
@@ -860,8 +877,47 @@ export const deleteProduct = async (productId: string) => {
   await deleteDoc(doc(db, 'products', productId));
 };
 
+export const deleteAllProductsByStore = async (storeId: string, storeKodi?: string): Promise<number> => {
+  await ensureAuth();
+  if (!storeId) return 0;
+
+  try {
+    const snap = await getDocs(collection(db, 'products'));
+    const docsToDelete: string[] = [];
+
+    snap.forEach(docSnap => {
+      const data = docSnap.data();
+      const pStoreId = data.storeId;
+      if (
+        pStoreId === storeId ||
+        (storeKodi && String(pStoreId) === String(storeKodi))
+      ) {
+        docsToDelete.push(docSnap.id);
+      }
+    });
+
+    if (docsToDelete.length === 0) return 0;
+
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < docsToDelete.length; i += CHUNK_SIZE) {
+      const chunk = docsToDelete.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const docId of chunk) {
+        batch.delete(doc(db, 'products', docId));
+      }
+      await batch.commit();
+    }
+
+    return docsToDelete.length;
+  } catch (err) {
+    console.error("Error deleting all products by store:", err);
+    throw err;
+  }
+};
+
 export const updateProduct = async (productId: string, data: Partial<Product>) => {
   try {
+    await ensureAuth();
     const docRef = doc(db, 'products', productId);
     const cleanData: Record<string, any> = {};
     Object.entries(data).forEach(([key, val]) => {
@@ -873,6 +929,27 @@ export const updateProduct = async (productId: string, data: Partial<Product>) =
   } catch (err) {
     console.error("Error updating product in Firestore:", err);
     throw err;
+  }
+};
+
+export const subscribePendingPriceProducts = (callback: (products: Product[]) => void) => {
+  try {
+    const q = query(collection(db, 'products'), where('pendingEdit', '!=', null));
+    return onSnapshot(q, (snapshot) => {
+      const prods: Product[] = [];
+      snapshot.forEach(docSnap => {
+        const d = docSnap.data() as Product;
+        if (d.pendingEdit && d.pendingEdit.price !== undefined) {
+          prods.push({ id: docSnap.id, ...d });
+        }
+      });
+      callback(prods);
+    }, (err) => {
+      console.warn("subscribePendingPriceProducts error:", err);
+    });
+  } catch (err) {
+    console.warn("Could not start subscribePendingPriceProducts:", err);
+    return () => {};
   }
 };
 
@@ -1621,8 +1698,9 @@ export const updateOrderPreparationStatus = async (
 
 // ============ CATEGORIES ============
 export const addCategory = async (category: Omit<Category, 'id' | 'createdAt'>): Promise<string> => {
+  const cleanData = cleanForInsert(category as Record<string, any>);
   const docRef = await addDoc(collection(db, 'categories'), {
-    ...category,
+    ...cleanData,
     createdAt: serverTimestamp()
   });
   return docRef.id;

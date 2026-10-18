@@ -1,6 +1,7 @@
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  signInAnonymously,
   signOut,
   onAuthStateChanged,
   User,
@@ -9,6 +10,17 @@ import {
   updatePassword as firebaseUpdatePassword
 } from 'firebase/auth';
 import { auth } from './config';
+
+export const ensureAuth = async (): Promise<User | null> => {
+  if (auth.currentUser) return auth.currentUser;
+  try {
+    const cred = await signInAnonymously(auth);
+    return cred.user;
+  } catch (err) {
+    console.warn("Could not sign in anonymously:", err);
+    return null;
+  }
+};
 
 export const registerUser = async (email: string, password: string, displayName?: string) => {
   const userCredential = await createUserWithEmailAndPassword(auth, email, password);

@@ -9,8 +9,9 @@ import {
   Settings, Key, Phone, UserCheck, Lock, ShieldCheck, CheckCircle2, EyeOff, AlertCircle,
   UserPlus, ToggleLeft, ToggleRight, ShieldAlert, User, FileSpreadsheet, Truck, Send, Loader2, Database, Archive,
   Clock, Calendar, CalendarDays, Copy, CreditCard, Compass, Map as MapIcon,
-  Wallet, Percent, BadgePercent, TrendingUp, BarChart3, CircleDollarSign, Receipt, Coins, Calculator, Check
+  Wallet, Percent, BadgePercent, TrendingUp, BarChart3, CircleDollarSign, Receipt, Coins, Calculator, Check, FileDown
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import ExcelImportModal from '../components/ExcelImportModal';
 import DatabaseMigrationCard from '../components/DatabaseMigrationCard';
 import { SystemPurgeCard } from '../components/SystemPurgeCard';
@@ -21,7 +22,7 @@ import { MonitoringSection } from '../components/MonitoringSection';
 import { UzunshopLogo } from '../components/UzunshopLogo';
 import { logoutUser, loginUser } from '../firebase/auth';
 import {
-  addProduct, getProducts, getProductsByStore, getProductsPaginated, deleteProduct, updateProduct,
+  addProduct, getProducts, getProductsByStore, getProductsPaginated, deleteProduct, deleteAllProductsByStore, updateProduct, subscribePendingPriceProducts,
   addCourierUser, getCourierUsers, deleteCourierUser, updateCourierUser, checkCourierUsernameExists,
   addStore, getStores, deleteStore, updateStore, checkStoreLoginExists, getOrders, getRecentOrders, subscribeRecentOrders, subscribeAdminWeeklyOrders, subscribeAllOrders, subscribeStores,
   addCategory, getCategories, deleteCategory,
@@ -865,43 +866,48 @@ const ProductDetailModal: React.FC<{
 
               {/* Pending Edit Signal & Approval for Admin */}
               {product.pendingEdit && (
-                <div style={{ gridColumn: 'span 2', background: 'rgba(245, 158, 11, 0.15)', border: '1px solid #f59e0b', borderRadius: 10, padding: 12, marginTop: 6 }}>
-                  <div style={{ fontSize: 13, fontWeight: 800, color: '#f59e0b', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
-                    ⚡ Do'kon egasidan o'zgartirish so'rovi (SIGNAL):
+                <div style={{
+                  gridColumn: 'span 2',
+                  background: 'rgba(239, 68, 68, 0.15)',
+                  border: '2px solid #ef4444',
+                  borderRadius: 12,
+                  padding: 14,
+                  marginTop: 6,
+                  boxShadow: '0 0 14px rgba(239, 68, 68, 0.35)'
+                }}>
+                  <div style={{ fontSize: 13, fontWeight: 800, color: '#fca5a5', marginBottom: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    🔴 Do'kon egasidan narx o'zgartirish so'rovi:
                   </div>
-                  <div style={{ fontSize: 12, color: '#f1f5f9', marginBottom: 10 }}>
-                    • So'ralgan narx: <strong style={{ color: '#10b981' }}>{product.pendingEdit.price !== undefined ? `${product.pendingEdit.price.toLocaleString()} so'm` : '—'}</strong><br/>
-                    • So'ralgan holat: <strong style={{ color: product.pendingEdit.isAvailable ? '#4ade80' : '#f87171' }}>{product.pendingEdit.isAvailable ? 'Mavjud ✅' : 'Tugagan 🔴'}</strong>
+                  <div style={{ fontSize: 13, color: '#f1f5f9', marginBottom: 12 }}>
+                    Amaldagi narx: <span style={{ textDecoration: 'line-through', color: '#94a3b8' }}>{product.price?.toLocaleString()} so'm</span> &rarr; So'ralgan yangi narx: <strong style={{ color: '#4ade80', fontSize: 15 }}>{product.pendingEdit.price !== undefined ? `${product.pendingEdit.price.toLocaleString()} so'm` : '—'}</strong>
                   </div>
-                  <div style={{ display: 'flex', gap: 8 }}>
+                  <div style={{ display: 'flex', gap: 10 }}>
                     <button
                       type="button"
                       onClick={async () => {
                         if (!product.id) return;
                         await updateProduct(product.id, {
-                          ...product,
                           price: product.pendingEdit?.price ?? product.price,
-                          isAvailable: product.pendingEdit?.isAvailable ?? product.isAvailable,
                           pendingEdit: null
                         });
-                        toast.success("O'zgarishlar tasdiqlandi (OK)! ✅");
+                        toast.success(`"${product.name}" yangi narxi tasdiqlandi! ✅`);
                         onRefresh();
                         onClose();
                       }}
-                      style={{ background: '#22c55e', color: '#fff', border: 'none', borderRadius: 6, padding: '6px 14px', fontSize: 12, fontWeight: 800, cursor: 'pointer' }}
+                      style={{ background: '#22c55e', color: '#fff', border: 'none', borderRadius: 8, padding: '8px 18px', fontSize: 13, fontWeight: 800, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}
                     >
-                      OK (Tasdiqlash)
+                      <Check size={16} /> OK (Tasdiqlash)
                     </button>
                     <button
                       type="button"
                       onClick={async () => {
                         if (!product.id) return;
-                        await updateProduct(product.id, { ...product, pendingEdit: null });
-                        toast.success("So'rov rad etildi");
+                        await updateProduct(product.id, { pendingEdit: null });
+                        toast.success("Narx so'rovi rad etildi");
                         onRefresh();
                         onClose();
                       }}
-                      style={{ background: '#64748b', color: '#fff', border: 'none', borderRadius: 6, padding: '6px 12px', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}
+                      style={{ background: '#64748b', color: '#fff', border: 'none', borderRadius: 8, padding: '8px 14px', fontSize: 13, fontWeight: 700, cursor: 'pointer' }}
                     >
                       Rad etish
                     </button>
@@ -1424,7 +1430,9 @@ const StoreDetailModal: React.FC<{
   onDeleteRequest: (store: StoreType) => void;
   onOpenMapPicker: () => void;
   selectedMapLocation: { lat: number; lng: number } | null;
-}> = ({ isOpen, store, currentStandardFee = 15000, currentStandardCommission = 10, onClose, onUpdate, onDeleteRequest, onOpenMapPicker, selectedMapLocation }) => {
+  pendingPriceCount?: number;
+  onViewPendingPrices?: () => void;
+}> = ({ isOpen, store, currentStandardFee = 15000, currentStandardCommission = 10, onClose, onUpdate, onDeleteRequest, onOpenMapPicker, selectedMapLocation, pendingPriceCount = 0, onViewPendingPrices }) => {
   const [isEditing, setIsEditing] = useState(false);
   const [activeImageIndex, setActiveImageIndex] = useState(0);
 
@@ -1442,6 +1450,7 @@ const StoreDetailModal: React.FC<{
   const [idStop, setIdStop] = useState('00000');
   const [type, setType] = useState<'restaurant' | 'cafe' | 'shop'>('restaurant');
   const [hours, setHours] = useState('');
+  const [isForceClosed, setIsForceClosed] = useState<boolean>(false);
   const [sortOrder, setSortOrder] = useState<number>(1);
   const [allowCash, setAllowCash] = useState<boolean>(true);
   const [allowCard, setAllowCard] = useState<boolean>(true);
@@ -1478,6 +1487,7 @@ const StoreDetailModal: React.FC<{
       setIdStop(store.idStop || '00000');
       setType(store.type || 'restaurant');
       setHours(store.hours || '');
+      setIsForceClosed(store.isForceClosed === true);
       setTransportTypes(store.transportTypes && store.transportTypes.length > 0 ? store.transportTypes : ['Velo', 'Skuter', 'Moto', 'Avto']);
       setSortOrder(store.sortOrder !== undefined ? store.sortOrder : 1);
       setAllowCash(store.allowCash !== false);
@@ -1617,6 +1627,7 @@ const StoreDetailModal: React.FC<{
         location,
         type,
         hours: formatHoursString(hours),
+        isForceClosed: isForceClosed === true,
         sortOrder: Number(sortOrder) || 1,
         allowCash,
         allowCard,
@@ -1650,8 +1661,24 @@ const StoreDetailModal: React.FC<{
         
         {/* Modal Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, borderBottom: '1px solid #1e293b', paddingBottom: 12 }}>
-          <h2 style={{ fontWeight: 800, fontSize: 20, color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 10, margin: 0 }}>
+          <h2 style={{ fontWeight: 800, fontSize: 20, color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 10, margin: 0, flexWrap: 'wrap' }}>
             <Store size={24}/> {isEditing ? "Do'kon Ma'lumotlarini Tahrirlash" : store.name}
+            {store.isForceClosed && (
+              <span style={{
+                fontSize: 11,
+                fontWeight: 800,
+                background: 'rgba(239, 68, 68, 0.2)',
+                color: '#f87171',
+                border: '1px solid #ef4444',
+                padding: '2px 8px',
+                borderRadius: 6,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4
+              }}>
+                🚫 Majburlab yopilgan
+              </span>
+            )}
           </h2>
           <button onClick={onClose} style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: 4 }}>
             <X size={22}/>
@@ -1661,6 +1688,51 @@ const StoreDetailModal: React.FC<{
         {!isEditing ? (
           /* ================= VIEW MODE ================= */
           <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+            {pendingPriceCount > 0 && (
+              <div style={{
+                background: 'rgba(239, 68, 68, 0.15)',
+                border: '2px solid #ef4444',
+                borderRadius: 14,
+                padding: '14px 18px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                boxShadow: '0 0 16px rgba(239, 68, 68, 0.35)'
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <span style={{ fontSize: 24 }}>🔴</span>
+                  <div>
+                    <div style={{ fontSize: 14, fontWeight: 800, color: '#fca5a5' }}>
+                      Ushbu do'konda {pendingPriceCount} ta mahsulot narxini tasdiqlash so'rovi mavjud!
+                    </div>
+                    <div style={{ fontSize: 12, color: '#e2e8f0', marginTop: 2 }}>
+                      Do'kon yangi narx kiritgan. Tasdiqlash uchun mahsulotlar bo'limiga o'ting.
+                    </div>
+                  </div>
+                </div>
+                {onViewPendingPrices && (
+                  <button
+                    type="button"
+                    onClick={onViewPendingPrices}
+                    style={{
+                      background: '#ef4444',
+                      color: '#ffffff',
+                      border: 'none',
+                      borderRadius: 8,
+                      padding: '8px 16px',
+                      fontSize: 13,
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      boxShadow: '0 0 10px rgba(239, 68, 68, 0.6)'
+                    }}
+                  >
+                    Ko'rish & Tasdiqlash &rarr;
+                  </button>
+                )}
+              </div>
+            )}
             
             {/* ================= 1-QISM: ASOSIY MA'LUMOTLAR & AKKAUNT (KAM O'ZGARTIRILADIGAN) ================= */}
             <div style={{
@@ -1831,46 +1903,36 @@ const StoreDetailModal: React.FC<{
               {/* Dinamik Parametrlar Grid */}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>
                 
-                {/* 1. Ish vaqti */}
-                <div style={{ background: '#0b1120', padding: 12, borderRadius: 10, border: '1px solid #0ea5e9' }}>
-                  <div style={{ fontSize: 11, color: '#38bdf8', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
-                    ⏰ 1. Ish vaqti
-                  </div>
-                  <div style={{ fontSize: 14, fontWeight: 800, color: '#38bdf8', marginTop: 3 }}>
-                    {formatHoursString(store.hours)}
-                  </div>
-                </div>
-
-                {/* 2. Tartib raqami */}
+                {/* 1. Tartib raqami */}
                 <div style={{ background: '#0b1120', padding: 12, borderRadius: 10, border: '1px solid #1e293b' }}>
                   <div style={{ fontSize: 11, color: '#94a3b8', fontWeight: 600 }}>
-                    🔢 2. Tartib Raqami (Sort)
+                    🔢 1. Tartib Raqami (Sort)
                   </div>
                   <div style={{ fontSize: 14, fontWeight: 800, color: '#f8fafc', marginTop: 3 }}>
                     № {store.sortOrder !== undefined ? store.sortOrder : 1}
                   </div>
                 </div>
 
-                {/* 3. Naqd to'lov */}
+                {/* 2. Naqd to'lov */}
                 <div style={{ background: '#0b1120', padding: 12, borderRadius: 10, border: store.allowCash !== false ? '1px solid rgba(34,197,94,0.4)' : '1px solid rgba(239,68,68,0.4)' }}>
-                  <div style={{ fontSize: 11, color: '#94a3b8', fontWeight: 600 }}>3. Naqd pul to'lovi</div>
+                  <div style={{ fontSize: 11, color: '#94a3b8', fontWeight: 600 }}>2. Naqd pul to'lovi</div>
                   <div style={{ fontSize: 13, fontWeight: 700, color: store.allowCash !== false ? '#4ade80' : '#f87171', marginTop: 3 }}>
                     {store.allowCash !== false ? '🟢 ON (Qabul qilinadi)' : '🔴 OFF (O\'chirilgan)'}
                   </div>
                 </div>
 
-                {/* 4. Karta to'lov */}
+                {/* 3. Karta to'lov */}
                 <div style={{ background: '#0b1120', padding: 12, borderRadius: 10, border: store.allowCard !== false ? '1px solid rgba(34,197,94,0.4)' : '1px solid rgba(239,68,68,0.4)' }}>
-                  <div style={{ fontSize: 11, color: '#94a3b8', fontWeight: 600 }}>4. Karta to'lovi</div>
+                  <div style={{ fontSize: 11, color: '#94a3b8', fontWeight: 600 }}>3. Karta to'lovi</div>
                   <div style={{ fontSize: 13, fontWeight: 700, color: store.allowCard !== false ? '#4ade80' : '#f87171', marginTop: 3 }}>
                     {store.allowCard !== false ? '🟢 ON (Qabul qilinadi)' : '🔴 OFF (O\'chirilgan)'}
                   </div>
                 </div>
 
-                {/* 5. Karta raqami */}
+                {/* 4. Karta raqami */}
                 <div style={{ background: '#0b1120', padding: 12, borderRadius: 10, border: '1px solid #1e293b', gridColumn: 'span 1' }}>
                   <div style={{ fontSize: 11, color: '#38bdf8', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <CreditCard size={14} /> 5. Karta raqami
+                    <CreditCard size={14} /> 4. Karta raqami
                   </div>
                   <div style={{ fontSize: 13, fontWeight: 700, color: '#38bdf8', fontFamily: 'monospace', marginTop: 4, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
                     <span>{store.cardNumber ? store.cardNumber.replace(/(\d{4})(?=\d)/g, '$1 ') : '—'}</span>
@@ -1902,18 +1964,18 @@ const StoreDetailModal: React.FC<{
                   </div>
                 </div>
 
-                {/* 6. Karta egasi */}
+                {/* 5. Karta egasi */}
                 <div style={{ background: '#0b1120', padding: 12, borderRadius: 10, border: '1px solid #1e293b' }}>
-                  <div style={{ fontSize: 11, color: '#94a3b8', fontWeight: 600 }}>6. Karta egasi (ISMI)</div>
+                  <div style={{ fontSize: 11, color: '#94a3b8', fontWeight: 600 }}>5. Karta egasi (ISMI)</div>
                   <div style={{ fontSize: 13, fontWeight: 700, color: '#f8fafc', marginTop: 4 }}>
                     {store.cardHolderName || '—'}
                   </div>
                 </div>
 
-                {/* 7. Yetkazib berish narxi (Kichikroq kompakt ko'rinish) */}
+                {/* 6. Yetkazib berish narxi (Kichikroq kompakt ko'rinish) */}
                 <div style={{ background: '#0b1120', padding: 10, borderRadius: 10, border: '1px solid #0ea5e9' }}>
                   <div style={{ fontSize: 11, color: '#38bdf8', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><Truck size={13} /> 7. Yetkazish narxi</span>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><Truck size={13} /> 6. Yetkazish narxi</span>
                     <span style={{
                       fontSize: 10,
                       fontWeight: 700,
@@ -1932,10 +1994,10 @@ const StoreDetailModal: React.FC<{
                   </div>
                 </div>
 
-                {/* 8. Do'kon Komissiya Foizi (Kichikroq kompakt ko'rinish) */}
+                {/* 7. Do'kon Komissiya Foizi (Kichikroq kompakt ko'rinish) */}
                 <div style={{ background: '#0b1120', padding: 10, borderRadius: 10, border: '1px solid #a855f7' }}>
                   <div style={{ fontSize: 11, color: '#c084fc', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><Percent size={13} /> 8. Komissiya foizi</span>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}><Percent size={13} /> 7. Komissiya foizi</span>
                     <span style={{
                       fontSize: 10,
                       fontWeight: 700,
@@ -1954,10 +2016,10 @@ const StoreDetailModal: React.FC<{
                   </div>
                 </div>
 
-                {/* 9. Min summa (Sotib olish eng kam chegarasi) */}
+                {/* 8. Min summa (Sotib olish eng kam chegarasi) */}
                 <div style={{ background: '#0b1120', padding: 10, borderRadius: 10, border: '1px solid #10b981' }}>
                   <div style={{ fontSize: 11, color: '#34d399', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                    <span>📉 9. Min summa</span>
+                    <span>📉 8. Min summa</span>
                     <span style={{ fontSize: 10, color: store.minOrderAmount ? '#34d399' : '#94a3b8', background: 'rgba(16, 185, 129, 0.1)', padding: '1px 5px', borderRadius: 4 }}>
                       {store.minOrderAmount ? 'Cheklov bor' : 'Cheklovsiz'}
                     </span>
@@ -1972,10 +2034,10 @@ const StoreDetailModal: React.FC<{
                   </div>
                 </div>
 
-                {/* 10. Max summa (Sotib olish eng yuqori chegarasi) */}
+                {/* 9. Max summa (Sotib olish eng yuqori chegarasi) */}
                 <div style={{ background: '#0b1120', padding: 10, borderRadius: 10, border: '1px solid #f97316' }}>
                   <div style={{ fontSize: 11, color: '#fb923c', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                    <span>📈 10. Max summa</span>
+                    <span>📈 9. Max summa</span>
                     <span style={{ fontSize: 10, color: store.maxOrderAmount ? '#fb923c' : '#94a3b8', background: 'rgba(249, 115, 22, 0.1)', padding: '1px 5px', borderRadius: 4 }}>
                       {store.maxOrderAmount ? 'Cheklov bor' : 'Cheklovsiz'}
                     </span>
@@ -1987,6 +2049,113 @@ const StoreDetailModal: React.FC<{
                   </div>
                   <div style={{ fontSize: 10, color: '#64748b', marginTop: 2 }}>
                     Eng yuqori xarid chegarasi
+                  </div>
+                </div>
+
+                {/* 10. Do'konni Majburlab Yopish */}
+                <div style={{
+                  background: store.isForceClosed ? 'rgba(239, 68, 68, 0.08)' : '#0b1120',
+                  padding: 14,
+                  borderRadius: 10,
+                  border: store.isForceClosed ? '1.5px solid #ef4444' : '1px solid #334155',
+                  gridColumn: '1 / -1'
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
+                    <div style={{ fontSize: 13, color: store.isForceClosed ? '#f87171' : '#f8fafc', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span>🚫 10. Do'konni Majburlab Yopish</span>
+                      <span style={{
+                        fontSize: 10,
+                        fontWeight: 800,
+                        padding: '2px 8px',
+                        borderRadius: 6,
+                        background: store.isForceClosed ? 'rgba(239, 68, 68, 0.25)' : 'rgba(34, 197, 94, 0.2)',
+                        color: store.isForceClosed ? '#fca5a5' : '#4ade80',
+                        border: store.isForceClosed ? '1px solid #ef4444' : '1px solid #22c55e'
+                      }}>
+                        {store.isForceClosed ? '🚫 MAJBURLAB YOPILGAN' : '🟢 OCHIQ VA FAOL'}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 11, color: '#94a3b8' }}>
+                      {store.isForceClosed ? "Mijozlarga (login/nologin) ko'rinmaydi. Tizimdan o'chirilmagan." : "Mijozlarga ko'rinadi va faol."}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'center', marginTop: 6 }}>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (store.isForceClosed) return;
+                        try {
+                          await onUpdate({ ...store, isForceClosed: true });
+                          toast.success(`"${store.name}" majburlab yopildi! Mijozlarga ko'rinmaydi 🚫`);
+                        } catch (e) {
+                          toast.error("Xatolik yuz berdi");
+                        }
+                      }}
+                      style={{
+                        flex: 1,
+                        padding: '10px 16px',
+                        borderRadius: 8,
+                        border: store.isForceClosed ? '2px solid #ef4444' : '1px solid #475569',
+                        background: store.isForceClosed ? '#ef4444' : 'rgba(239, 68, 68, 0.12)',
+                        color: store.isForceClosed ? '#ffffff' : '#fca5a5',
+                        fontWeight: 800,
+                        fontSize: 13,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 6,
+                        boxShadow: store.isForceClosed ? '0 0 12px rgba(239, 68, 68, 0.5)' : 'none',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      <span>🚫 Majburlab yopish</span>
+                      {store.isForceClosed && <span>✓</span>}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!store.isForceClosed) return;
+                        try {
+                          await onUpdate({ ...store, isForceClosed: false });
+                          toast.success(`"${store.name}" ochildi va faollashtirildi! ✅`);
+                        } catch (e) {
+                          toast.error("Xatolik yuz berdi");
+                        }
+                      }}
+                      style={{
+                        flex: 1,
+                        padding: '10px 16px',
+                        borderRadius: 8,
+                        border: !store.isForceClosed ? '2px solid #22c55e' : '1px solid #475569',
+                        background: !store.isForceClosed ? '#22c55e' : 'rgba(34, 197, 94, 0.12)',
+                        color: !store.isForceClosed ? '#ffffff' : '#86efac',
+                        fontWeight: 800,
+                        fontSize: 13,
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 6,
+                        boxShadow: !store.isForceClosed ? '0 0 12px rgba(34, 197, 94, 0.5)' : 'none',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      <span>🟢 Ochish</span>
+                      {!store.isForceClosed && <span>✓</span>}
+                    </button>
+                  </div>
+                </div>
+
+                {/* 11. Ish vaqti (Eng oxirgi parametr) */}
+                <div style={{ background: '#0b1120', padding: 12, borderRadius: 10, border: '1px solid #0ea5e9', gridColumn: '1 / -1' }}>
+                  <div style={{ fontSize: 11, color: '#38bdf8', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    ⏰ 11. Ish vaqti
+                  </div>
+                  <div style={{ fontSize: 14, fontWeight: 800, color: '#38bdf8', marginTop: 3 }}>
+                    {formatHoursString(store.hours)}
                   </div>
                 </div>
 
@@ -2320,21 +2489,9 @@ const StoreDetailModal: React.FC<{
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 14 }}>
                 
-                {/* Ish vaqti */}
-                <div className="form-group" style={{ margin: 0 }}>
-                  <label className="form-label" style={{ fontWeight: 600, color: '#38bdf8' }}>⏰ 1. Ish vaqti (masalan: 08:00 - 23:00 / 24/7)</label>
-                  <input
-                    type="text"
-                    className="form-input"
-                    placeholder="08:00 - 23:00"
-                    value={hours}
-                    onChange={e => setHours(e.target.value)}
-                  />
-                </div>
-
                 {/* Tartib raqami */}
                 <div className="form-group" style={{ margin: 0 }}>
-                  <label className="form-label" style={{ fontWeight: 600, color: '#f8fafc' }}>🔢 2. Tartib Raqami (1, 2, 3...)</label>
+                  <label className="form-label" style={{ fontWeight: 600, color: '#f8fafc' }}>🔢 1. Tartib Raqami (1, 2, 3...)</label>
                   <input
                     type="number"
                     min={1}
@@ -2348,7 +2505,7 @@ const StoreDetailModal: React.FC<{
                 {/* Naqd va Karta yonma-yon */}
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, gridColumn: '1 / -1' }}>
                   <div className="form-group" style={{ margin: 0 }}>
-                    <label className="form-label" style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>3. Naqd pul</label>
+                    <label className="form-label" style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>2. Naqd pul</label>
                     <button
                       type="button"
                       onClick={() => setAllowCash(!allowCash)}
@@ -2385,7 +2542,7 @@ const StoreDetailModal: React.FC<{
                   </div>
 
                   <div className="form-group" style={{ margin: 0 }}>
-                    <label className="form-label" style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>4. Karta to'lovi</label>
+                    <label className="form-label" style={{ fontWeight: 600, fontSize: 13, marginBottom: 4 }}>3. Karta to'lovi</label>
                     <button
                       type="button"
                       onClick={() => setAllowCard(!allowCard)}
@@ -2424,7 +2581,7 @@ const StoreDetailModal: React.FC<{
 
                 {/* Karta raqami */}
                 <div className="form-group" style={{ margin: 0 }}>
-                  <label className="form-label" style={{ fontWeight: 600, color: '#38bdf8' }}>💳 5. Karta raqami (16 xonali)</label>
+                  <label className="form-label" style={{ fontWeight: 600, color: '#38bdf8' }}>💳 4. Karta raqami (16 xonali)</label>
                   <input
                     type="text"
                     maxLength={19}
@@ -2442,7 +2599,7 @@ const StoreDetailModal: React.FC<{
 
                 {/* Karta egasi */}
                 <div className="form-group" style={{ margin: 0 }}>
-                  <label className="form-label" style={{ fontWeight: 600, color: '#38bdf8' }}>👤 6. Karta egasi ISMI (F.I.SH)</label>
+                  <label className="form-label" style={{ fontWeight: 600, color: '#38bdf8' }}>👤 5. Karta egasi ISMI (F.I.SH)</label>
                   <input
                     type="text"
                     maxLength={48}
@@ -2454,11 +2611,11 @@ const StoreDetailModal: React.FC<{
                   />
                 </div>
 
-                {/* 7. Yetkazib Berish Narxi (Kompakt) */}
+                {/* 6. Yetkazib Berish Narxi (Kompakt) */}
                 <div className="form-group" style={{ background: '#0b1120', padding: 12, borderRadius: 10, border: useStandardDelivery ? '1px solid rgba(34, 197, 94, 0.4)' : '1px solid rgba(14, 165, 233, 0.4)', margin: 0 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, flexWrap: 'wrap', gap: 6 }}>
                     <label className="form-label" style={{ fontWeight: 600, color: '#f8fafc', margin: 0, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <Truck size={14} color="#38bdf8" /> 7. Yetkazib berish narxi (so'm)
+                      <Truck size={14} color="#38bdf8" /> 6. Yetkazib berish narxi (so'm)
                     </label>
                     <span style={{
                       fontSize: 10,
@@ -2501,7 +2658,7 @@ const StoreDetailModal: React.FC<{
                       onClick={() => {
                         setUseStandardDelivery(true);
                         setDeliveryFeeStr(String(currentStandardFee));
-                        toast.success(`Standart tizim narxi (${currentStandardFee.toLocaleString('ru-RU')} so'm) o'rnatildi`);
+                        toast.success(`Standart tarif (${currentStandardFee.toLocaleString('ru-RU')} so'm) o'rnatildi`);
                       }}
                       className="btn"
                       style={{
@@ -2509,7 +2666,7 @@ const StoreDetailModal: React.FC<{
                         padding: '0 12px',
                         background: useStandardDelivery ? '#22c55e' : '#1e293b',
                         color: useStandardDelivery ? '#ffffff' : '#38bdf8',
-                        border: useStandardDelivery ? '1px solid #22c55e' : '1px solid #38bdf8',
+                        border: useStandardDelivery ? '1px solid #22c55e' : '1px solid #0ea5e9',
                         fontWeight: 800,
                         fontSize: 12,
                         display: 'flex',
@@ -2519,18 +2676,18 @@ const StoreDetailModal: React.FC<{
                         borderRadius: 8,
                         whiteSpace: 'nowrap'
                       }}
-                      title="Standart narxga tenglashtirish"
+                      title="Standart tarifga tenglashtirish"
                     >
                       ⚡ STD ({currentStandardFee.toLocaleString('ru-RU')})
                     </button>
                   </div>
                 </div>
 
-                {/* 8. Do'kon Komissiya Foizi (Kompakt) */}
+                {/* 7. Do'kon Komissiya Foizi (Kompakt) */}
                 <div className="form-group" style={{ background: '#0b1120', padding: 12, borderRadius: 10, border: useStandardPercent ? '1px solid rgba(34, 197, 94, 0.4)' : '1px solid rgba(168, 85, 247, 0.4)', margin: 0 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, flexWrap: 'wrap', gap: 6 }}>
                     <label className="form-label" style={{ fontWeight: 600, color: '#f8fafc', margin: 0, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <Percent size={14} color="#c084fc" /> 8. Do'kon Komissiyasi (%)
+                      <Percent size={14} color="#c084fc" /> 7. Do'kon Komissiyasi (%)
                     </label>
                     <span style={{
                       fontSize: 10,
@@ -2599,11 +2756,11 @@ const StoreDetailModal: React.FC<{
                   </div>
                 </div>
 
-                {/* 9. Min summa (Eng kam sotib olish narx chegarasi) */}
+                {/* 8. Min summa (Eng kam sotib olish narx chegarasi) */}
                 <div className="form-group" style={{ background: '#0b1120', padding: 12, borderRadius: 10, border: '1px solid rgba(16, 185, 129, 0.4)', margin: 0 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                     <label className="form-label" style={{ fontWeight: 600, color: '#34d399', margin: 0, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span>📉 9. Min summa (so'm)</span>
+                      <span>📉 8. Min summa (so'm)</span>
                     </label>
                     <button
                       type="button"
@@ -2651,11 +2808,11 @@ const StoreDetailModal: React.FC<{
                   </div>
                 </div>
 
-                {/* 10. Max summa (Eng yuqori sotib olish narx chegarasi) */}
+                {/* 9. Max summa (Eng yuqori sotib olish narx chegarasi) */}
                 <div className="form-group" style={{ background: '#0b1120', padding: 12, borderRadius: 10, border: '1px solid rgba(249, 115, 22, 0.4)', margin: 0 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                     <label className="form-label" style={{ fontWeight: 600, color: '#fb923c', margin: 0, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span>📈 10. Max summa (so'm)</span>
+                      <span>📈 9. Max summa (so'm)</span>
                     </label>
                     <button
                       type="button"
@@ -2700,6 +2857,101 @@ const StoreDetailModal: React.FC<{
                   />
                   <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>
                     Mijoz buyurtma bera oladigan <strong>eng yuqori</strong> mahsulot summasi. Agar <code>-</code> bo'lsa cheklov yo'q.
+                  </div>
+                </div>
+
+                {/* 10. Do'konni Majburlab Yopish */}
+                <div className="form-group" style={{
+                  background: isForceClosed ? 'rgba(239, 68, 68, 0.08)' : '#0b1120',
+                  padding: 12,
+                  borderRadius: 10,
+                  border: isForceClosed ? '1.5px solid #ef4444' : '1px solid #334155',
+                  gridColumn: '1 / -1',
+                  margin: 0
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, flexWrap: 'wrap', gap: 6 }}>
+                    <label className="form-label" style={{ fontWeight: 700, color: isForceClosed ? '#f87171' : '#f8fafc', margin: 0, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span>🚫 10. Do'konni Majburlab Yopish</span>
+                    </label>
+                    <span style={{
+                      fontSize: 10,
+                      fontWeight: 800,
+                      padding: '2px 8px',
+                      borderRadius: 6,
+                      background: isForceClosed ? 'rgba(239, 68, 68, 0.25)' : 'rgba(34, 197, 94, 0.2)',
+                      color: isForceClosed ? '#fca5a5' : '#4ade80',
+                      border: isForceClosed ? '1px solid #ef4444' : '1px solid #22c55e'
+                    }}>
+                      {isForceClosed ? '🚫 MAJBURLAB YOPILGAN' : '🟢 OCHIQ VA FAOL'}
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 8 }}>
+                    <button
+                      type="button"
+                      onClick={() => setIsForceClosed(true)}
+                      style={{
+                        height: 40,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 8,
+                        borderRadius: 8,
+                        background: isForceClosed ? '#ef4444' : 'rgba(239, 68, 68, 0.1)',
+                        border: isForceClosed ? '2px solid #ef4444' : '1px solid #475569',
+                        color: isForceClosed ? '#ffffff' : '#fca5a5',
+                        fontWeight: 800,
+                        fontSize: 13,
+                        cursor: 'pointer',
+                        boxShadow: isForceClosed ? '0 0 12px rgba(239, 68, 68, 0.5)' : 'none',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      <span>🚫 Majburlab yopish</span>
+                      {isForceClosed && <span>✓</span>}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setIsForceClosed(false)}
+                      style={{
+                        height: 40,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 8,
+                        borderRadius: 8,
+                        background: !isForceClosed ? '#22c55e' : 'rgba(34, 197, 94, 0.1)',
+                        border: !isForceClosed ? '2px solid #22c55e' : '1px solid #475569',
+                        color: !isForceClosed ? '#ffffff' : '#86efac',
+                        fontWeight: 800,
+                        fontSize: 13,
+                        cursor: 'pointer',
+                        boxShadow: !isForceClosed ? '0 0 12px rgba(34, 197, 94, 0.5)' : 'none',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      <span>🟢 Ochish</span>
+                      {!isForceClosed && <span>✓</span>}
+                    </button>
+                  </div>
+                  <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>
+                    Agar do'kon majburlab yopilsa tizimdan o'chib ketmaydi, faqat mijozlarga (login/nologin) ko'rinmay qoladi.
+                  </div>
+                </div>
+
+                {/* 11. Ish vaqti (Eng oxirgi parametr) */}
+                <div className="form-group" style={{ margin: 0, gridColumn: '1 / -1' }}>
+                  <label className="form-label" style={{ fontWeight: 600, color: '#38bdf8' }}>⏰ 11. Ish vaqti (masalan: 08:00 - 23:00 / 24/7)</label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    placeholder="08:00 - 23:00"
+                    value={hours}
+                    onChange={e => setHours(e.target.value)}
+                  />
+                  <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>
+                    Do'konning kunlik ish grafigi (Mijozlarga ochiq/yopiqligini ko'rsatadi).
                   </div>
                 </div>
 
@@ -2886,13 +3138,47 @@ const AdminPage: React.FC = () => {
   const [products, setProducts] = useState<Product[]>([]);
   const [productsLoading, setProductsLoading] = useState(false);
   const [productSearch, setProductSearch] = useState('');
-  const [productSortField, setProductSortField] = useState<'code' | 'category' | 'name' | 'imageFileName' | 'price'>('code');
+  const [productSortField, setProductSortField] = useState<'code' | 'category' | 'name' | 'imageFileName' | 'price' | 'store'>('store');
   const [productSortOrder, setProductSortOrder] = useState<'asc' | 'desc'>('asc');
+  const [productDisplayLimit, setProductDisplayLimit] = useState<number>(100);
   const [showAddProduct, setShowAddProduct] = useState(false);
   const [isExcelImportOpen, setIsExcelImportOpen] = useState(false);
   const [selectedProductForDetail, setSelectedProductForDetail] = useState<{ product: Product; index: number } | null>(null);
 
-  const handleSort = (field: 'code' | 'category' | 'name' | 'imageFileName' | 'price') => {
+  /* ---- Clear Store Products ---- */
+  const [showClearStoreModal, setShowClearStoreModal] = useState<boolean>(false);
+  const [clearTargetStoreId, setClearTargetStoreId] = useState<string>('');
+  const [isClearingStoreProducts, setIsClearingStoreProducts] = useState<boolean>(false);
+
+  /* ---- Export Products ---- */
+  const [showExportModal, setShowExportModal] = useState<boolean>(false);
+  const [exportTargetStoreId, setExportTargetStoreId] = useState<string>('all');
+  const [isExporting, setIsExporting] = useState<boolean>(false);
+
+  /* ---- Pending Price Edits ---- */
+  const [pendingPriceProducts, setPendingPriceProducts] = useState<Product[]>([]);
+  const [showOnlyPendingPrice, setShowOnlyPendingPrice] = useState<boolean>(false);
+
+  useEffect(() => {
+    const unsub = subscribePendingPriceProducts((prods) => {
+      setPendingPriceProducts(prods);
+    });
+    return () => unsub();
+  }, []);
+
+  const storesWithPendingPrice = useMemo(() => {
+    const sIds = new Set<string>();
+    pendingPriceProducts.forEach(p => {
+      if (p.storeId) {
+        const matchStore = stores.find(s => s.id === p.storeId || (s.kodi && String(s.kodi) === String(p.storeId)));
+        if (matchStore?.id) sIds.add(matchStore.id);
+        else sIds.add(p.storeId);
+      }
+    });
+    return Array.from(sIds);
+  }, [pendingPriceProducts, stores]);
+
+  const handleSort = (field: 'code' | 'category' | 'name' | 'imageFileName' | 'price' | 'store') => {
     if (productSortField === field) {
       setProductSortOrder(prev => prev === 'asc' ? 'desc' : 'asc');
     } else {
@@ -2902,18 +3188,22 @@ const AdminPage: React.FC = () => {
   };
 
   const filteredAndSortedProducts = useMemo(() => {
-    if (!selectedProductStoreFilter) {
+    if (!selectedProductStoreFilter && !showOnlyPendingPrice) {
       return [];
     }
-    let list = [...products];
+    let list = showOnlyPendingPrice && !selectedProductStoreFilter ? [...pendingPriceProducts] : [...products];
 
     // Store filter
-    if (selectedProductStoreFilter !== 'all') {
+    if (selectedProductStoreFilter && selectedProductStoreFilter !== 'all') {
       const targetStore = stores.find(s => s.id === selectedProductStoreFilter);
       list = list.filter(p => {
         if (!p.storeId) return false;
         return p.storeId === selectedProductStoreFilter || (targetStore?.kodi && String(p.storeId) === String(targetStore.kodi));
       });
+    }
+
+    if (showOnlyPendingPrice) {
+      list = list.filter(p => p.pendingEdit && p.pendingEdit.price !== undefined);
     }
 
     if (productSearch.trim()) {
@@ -2951,6 +3241,19 @@ const AdminPage: React.FC = () => {
         const priceA = typeof a.price === 'number' ? a.price : (parseInt(String(a.price).replace(/\D/g, ''), 10) || 0);
         const priceB = typeof b.price === 'number' ? b.price : (parseInt(String(b.price).replace(/\D/g, ''), 10) || 0);
         result = priceA - priceB;
+      } else if (productSortField === 'store') {
+        const storeA = (stores.find(s => s.id === a.storeId || (s.kodi && String(s.kodi) === String(a.storeId)))?.name || a.storeId || '').toLowerCase();
+        const storeB = (stores.find(s => s.id === b.storeId || (s.kodi && String(s.kodi) === String(b.storeId)))?.name || b.storeId || '').toLowerCase();
+        result = storeA.localeCompare(storeB);
+        if (result === 0) {
+          const numA = parseInt(String(a.productCode || '').replace(/\D/g, ''), 10);
+          const numB = parseInt(String(b.productCode || '').replace(/\D/g, ''), 10);
+          if (!isNaN(numA) && !isNaN(numB)) {
+            result = numA - numB;
+          } else {
+            result = (a.productCode || '').localeCompare(b.productCode || '');
+          }
+        }
       }
 
       return productSortOrder === 'asc' ? result : -result;
@@ -2958,6 +3261,15 @@ const AdminPage: React.FC = () => {
 
     return list;
   }, [products, selectedProductStoreFilter, stores, productSearch, productSortField, productSortOrder]);
+
+  const displayedProducts = useMemo(() => {
+    return filteredAndSortedProducts.slice(0, productDisplayLimit);
+  }, [filteredAndSortedProducts, productDisplayLimit]);
+
+  useEffect(() => {
+    setProductDisplayLimit(100);
+  }, [selectedProductStoreFilter, productSearch, showOnlyPendingPrice]);
+
   const [productStoreId, setProductStoreId] = useState(''); // 1. Do'kon
   const [productCategoryId, setProductCategoryId] = useState(''); // 2. Kategoriya
   const [productCode, setProductCode] = useState(''); // 3. ID raqami (5 xonali)
@@ -3016,6 +3328,7 @@ const AdminPage: React.FC = () => {
   const [storeImagePreviews, setStoreImagePreviews] = useState<string[]>([]);
   const [storeType, setStoreType] = useState<'restaurant'|'cafe'|'shop'>('restaurant');
   const [storeHours, setStoreHours] = useState('');
+  const [storeIsForceClosed, setStoreIsForceClosed] = useState<boolean>(false);
   const [storeSortOrder, setStoreSortOrder] = useState<number>(1); // Tartib raqami (1, 2, 3...)
   const [storeTransportTypes, setStoreTransportTypes] = useState<string[]>(['Velo', 'Skuter', 'Moto', 'Avto']); // Transport turlari
   const [storeDeliveryFee, setStoreDeliveryFee] = useState('');
@@ -3799,15 +4112,108 @@ const AdminPage: React.FC = () => {
     setProductsLoading(true);
     try {
       if (targetStoreId === 'all') {
-        const res = await getProductsPaginated({ pageSize: 100 });
-        setProducts(res.products);
+        const allProds = await getProducts();
+        setProducts(allProds);
       } else {
-        const prods = await getProductsByStore(targetStoreId);
+        const targetStore = stores.find(s => s.id === targetStoreId);
+        const prods = await getProductsByStore(targetStoreId, undefined, targetStore?.kodi);
         setProducts(prods);
       }
     }
     catch { toast.error('Mahsulotlarni yuklashda xato'); }
     finally { setProductsLoading(false); }
+  };
+
+  const handleConfirmClearStoreProducts = async () => {
+    if (!clearTargetStoreId) {
+      toast.error("Iltimos, do'konni tanlang!");
+      return;
+    }
+    const targetStore = stores.find(s => s.id === clearTargetStoreId);
+    if (!targetStore) {
+      toast.error("Do'kon topilmadi!");
+      return;
+    }
+
+    setIsClearingStoreProducts(true);
+    try {
+      const deletedCount = await deleteAllProductsByStore(targetStore.id!, targetStore.kodi);
+      toast.success(`"${targetStore.name}" do'konidagi barcha (${deletedCount} ta) mahsulot o'chirildi! Do'kon yangi ochilgandek tozalandi. 🧹`);
+      setShowClearStoreModal(false);
+      await loadProducts(selectedProductStoreFilter);
+    } catch (err) {
+      console.error("Error clearing store products:", err);
+      toast.error("Mahsulotlarni tozalashda xatolik yuz berdi");
+    } finally {
+      setIsClearingStoreProducts(false);
+    }
+  };
+
+  const handleExportProductsToExcel = async () => {
+    setIsExporting(true);
+    try {
+      let prodsToExport: Product[] = [];
+      let filename = 'mahsulotlar.xlsx';
+
+      if (exportTargetStoreId === 'all') {
+        const allProds = await getProducts();
+        prodsToExport = allProds;
+        filename = 'barcha_dokonlar_mahsulotlar.xlsx';
+      } else {
+        const targetStore = stores.find(s => s.id === exportTargetStoreId);
+        const storeProds = await getProductsByStore(exportTargetStoreId);
+        prodsToExport = storeProds;
+        const cleanStoreName = (targetStore?.name || 'dokon').replace(/[^a-zA-Z0-9_\u0400-\u04FF]/g, '_');
+        filename = `${cleanStoreName}_mahsulotlar.xlsx`;
+      }
+
+      if (prodsToExport.length === 0) {
+        toast.error("Tanlangan do'konda eksport qilish uchun mahsulotlar topilmadi!");
+        setIsExporting(false);
+        return;
+      }
+
+      const excelRows = prodsToExport.map((p, idx) => {
+        const storeObj = stores.find(s => s.id === p.storeId);
+        return {
+          '№': idx + 1,
+          'Do\'kon': storeObj ? storeObj.name : (p.storeId || '—'),
+          'Kategoriya': p.categoryName || (p.type && p.type !== 'ovqat' && p.type !== 'ichimlik' && p.type !== 'desert' ? p.type : 'Umumiy'),
+          'ID': p.productCode || (p.id ? p.id.slice(-5) : String(idx + 1).padStart(5, '0')),
+          'Nomi': p.name || 'Noma\'lum',
+          'Rasm fayl nomi': p.imageFileName || p.imageUrl || '',
+          'Narxi': typeof p.price === 'number' ? p.price : (Number(p.price) || 0),
+          'Izoh': p.comment || p.description || '',
+          'Mavjud': p.isAvailable !== false ? 1 : 0
+        };
+      });
+
+      const worksheet = XLSX.utils.json_to_sheet(excelRows);
+
+      worksheet['!cols'] = [
+        { wch: 5 },
+        { wch: 22 },
+        { wch: 20 },
+        { wch: 10 },
+        { wch: 32 },
+        { wch: 25 },
+        { wch: 14 },
+        { wch: 35 },
+        { wch: 10 }
+      ];
+
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, 'Mahsulotlar');
+
+      XLSX.writeFile(workbook, filename);
+      toast.success(`${prodsToExport.length} ta mahsulot Excel fayliga muvaffaqiyatli eksport qilindi! 📊`);
+      setShowExportModal(false);
+    } catch (err) {
+      console.error('Error exporting products to Excel:', err);
+      toast.error('Excel faylini yaratishda xatolik yuz berdi!');
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   useEffect(() => {
@@ -4168,6 +4574,8 @@ const AdminPage: React.FC = () => {
     setStoreSortOrder(1);
     setStoreTransportTypes(['Velo', 'Skuter', 'Moto', 'Avto']);
     setStoreLocation(null);
+    setStoreHours('');
+    setStoreIsForceClosed(false);
     setStoreImages([]);
     setStoreImagePreviews([]);
     setShowAddStore(false);
@@ -4248,6 +4656,7 @@ const AdminPage: React.FC = () => {
         location: storeLocation,
         type: storeType,
         hours: formatHoursString(storeHours),
+        isForceClosed: storeIsForceClosed,
         images: uploadedImages
       });
 
@@ -4366,9 +4775,9 @@ const AdminPage: React.FC = () => {
     { id: 'monitoring' as AdminTab, icon: <TrendingUp size={16}/>,      label: 'Monitoring', show: true },
     { id: 'customers' as AdminTab,  icon: <UserCheck size={16}/>,       label: 'Mijozlar', badge: customers.filter(c => c.forgotPasswordRequested).length, show: true },
     { id: 'banners'   as AdminTab,  icon: <Megaphone size={16}/>,       label: 'Reklama va Aksiyalar', show: isSuperAdmin || permissions.manageBanners !== false },
-    { id: 'products'  as AdminTab,  icon: <Package size={16}/>,         label: 'Mahsulotlar', show: permissions.addProduct },
+    { id: 'products'  as AdminTab,  icon: <Package size={16}/>,         label: 'Mahsulotlar', badge: pendingPriceProducts.length > 0 ? pendingPriceProducts.length : undefined, badgeColor: '#ef4444', show: permissions.addProduct },
     { id: 'users'     as AdminTab,  icon: <Users size={16}/>,            label: 'Kuryerlar', show: permissions.manageUsers },
-    { id: 'stores'    as AdminTab,  icon: <Store size={16}/>,            label: 'Do\'konlar', show: permissions.addStore },
+    { id: 'stores'    as AdminTab,  icon: <Store size={16}/>,            label: 'Do\'konlar', badge: storesWithPendingPrice.length > 0 ? storesWithPendingPrice.length : undefined, badgeColor: '#ef4444', show: permissions.addStore },
     { id: 'delivery'  as AdminTab,  icon: <Wallet size={16}/>,           label: 'Moliya', show: isSuperAdmin || permissions.manageFinance !== false || permissions.addStore },
     { id: 'service_system' as AdminTab, icon: <MapIcon size={16}/>,      label: 'Servis tizimi', show: isSuperAdmin || permissions.manageServiceSystem !== false },
     { id: 'orders'    as AdminTab,  icon: <ShoppingBag size={16}/>,      label: 'Buyurtmalar', badge: orders.filter(o => o.status === 'pending').length, show: permissions.manageOrders },
@@ -4423,9 +4832,19 @@ const AdminPage: React.FC = () => {
               {item.icon}{item.label}
               {item.badge ? (
                 <span style={{
-                  marginLeft: 'auto', background: 'var(--primary)', color: 'white',
-                  borderRadius: '50%', width: 18, height: 18, fontSize: 11,
-                  fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  marginLeft: 'auto',
+                  background: (item as any).badgeColor || 'var(--primary)',
+                  color: 'white',
+                  borderRadius: 10,
+                  minWidth: 18,
+                  height: 18,
+                  padding: '0 5px',
+                  fontSize: 11,
+                  fontWeight: 800,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  boxShadow: (item as any).badgeColor ? '0 0 8px rgba(239, 68, 68, 0.7)' : undefined
                 }}>
                   {item.badge}
                 </span>
@@ -4456,6 +4875,59 @@ const AdminPage: React.FC = () => {
 
       {/* Main */}
       <main className="admin-main">
+
+        {/* Global Pending Price Edit Alert Banner */}
+        {pendingPriceProducts.length > 0 && (
+          <div style={{
+            background: 'linear-gradient(90deg, rgba(239, 68, 68, 0.18) 0%, rgba(185, 28, 28, 0.25) 100%)',
+            border: '2px solid #ef4444',
+            borderRadius: 12,
+            padding: '12px 18px',
+            marginBottom: 20,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 12,
+            flexWrap: 'wrap',
+            boxShadow: '0 4px 16px rgba(239, 68, 68, 0.25)'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <span style={{ fontSize: 24 }}>🔴</span>
+              <div>
+                <div style={{ fontWeight: 800, color: '#fca5a5', fontSize: 14, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  DIQQAT: Do'konlar tomonidan {pendingPriceProducts.length} ta mahsulot narxini o'zgartirish so'rovi yuborilgan!
+                </div>
+                <div style={{ fontSize: 12, color: '#e2e8f0', marginTop: 2 }}>
+                  Admin tasdiqlashi talab etiladi. Yangi narxni ko'rib chiqib, tasdiqlang yoki rad eting.
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedProductStoreFilter('all');
+                setShowOnlyPendingPrice(true);
+                setActiveTab('products');
+              }}
+              style={{
+                background: '#ef4444',
+                color: '#ffffff',
+                border: 'none',
+                borderRadius: 8,
+                padding: '8px 16px',
+                fontSize: 13,
+                fontWeight: 800,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                boxShadow: '0 2px 8px rgba(239, 68, 68, 0.5)'
+              }}
+            >
+              So'rovlarni ko'rish ({pendingPriceProducts.length}) &rarr;
+            </button>
+          </div>
+        )}
 
         {/* ===== DASHBOARD ===== */}
         {activeTab === 'dashboard' && (
@@ -5944,8 +6416,60 @@ const AdminPage: React.FC = () => {
                   >
                     <FileSpreadsheet size={16}/> Excel / ZIP Import
                   </button>
+                  <button
+                    id="export-products-btn"
+                    className="btn btn-outline"
+                    type="button"
+                    onClick={() => {
+                      if (selectedProductStoreFilter && selectedProductStoreFilter !== 'all') {
+                        setExportTargetStoreId(selectedProductStoreFilter);
+                      } else {
+                        setExportTargetStoreId('all');
+                      }
+                      setShowExportModal(true);
+                    }}
+                    style={{
+                      color: '#10b981',
+                      borderColor: '#10b981',
+                      background: 'rgba(16, 185, 129, 0.12)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                    title="Mahsulotlarni Excel faylga yuklab olish"
+                  >
+                    <FileDown size={16}/> Eksport
+                  </button>
                   <button id="add-product-btn" className="btn btn-primary" onClick={() => setShowAddProduct(v => !v)}>
                     <Plus size={16}/> {showAddProduct ? 'Bekor qilish' : 'Mahsulot qo\'shish'}
+                  </button>
+                  <button
+                    id="clear-store-products-btn"
+                    className="btn btn-outline"
+                    type="button"
+                    onClick={() => {
+                      if (selectedProductStoreFilter && selectedProductStoreFilter !== 'all') {
+                        setClearTargetStoreId(selectedProductStoreFilter);
+                      } else if (stores.length > 0) {
+                        setClearTargetStoreId(stores[0].id || '');
+                      }
+                      setShowClearStoreModal(true);
+                    }}
+                    style={{
+                      color: '#f87171',
+                      borderColor: '#ef4444',
+                      background: 'rgba(239, 68, 68, 0.12)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                    title="Do'kondagi barcha mahsulotlarni tozalash"
+                  >
+                    <Trash2 size={16}/> Tozalash
                   </button>
                 </div>
               </div>
@@ -6223,9 +6747,76 @@ const AdminPage: React.FC = () => {
 
                   {selectedProductStoreFilter && (
                     <span style={{ fontSize: 12, fontWeight: 700, color: '#94a3b8', background: 'rgba(51, 65, 85, 0.4)', padding: '2px 8px', borderRadius: 6, border: '1px solid #334155' }}>
-                      {filteredAndSortedProducts.length}{products.length !== filteredAndSortedProducts.length ? ` / ${products.length}` : ''} ta
+                      {displayedProducts.length < filteredAndSortedProducts.length ? `${displayedProducts.length} / ${filteredAndSortedProducts.length}` : filteredAndSortedProducts.length}{products.length !== filteredAndSortedProducts.length ? ` (jami: ${products.length})` : ''} ta
                     </span>
                   )}
+
+                  {selectedProductStoreFilter && selectedProductStoreFilter !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClearTargetStoreId(selectedProductStoreFilter);
+                        setShowClearStoreModal(true);
+                      }}
+                      style={{
+                        background: 'rgba(239, 68, 68, 0.12)',
+                        border: '1px solid #ef4444',
+                        color: '#f87171',
+                        borderRadius: 8,
+                        padding: '4px 10px',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4
+                      }}
+                      title="Ushbu do'kondagi barcha mahsulotlarni tozalash"
+                    >
+                      <Trash2 size={13} /> Do'konni tozalash
+                    </button>
+                  )}
+
+                  {/* Narx so'rovlari filtri tugmasi */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowOnlyPendingPrice(v => !v);
+                      if (!selectedProductStoreFilter) {
+                        setSelectedProductStoreFilter('all');
+                      }
+                    }}
+                    style={{
+                      background: showOnlyPendingPrice ? '#ef4444' : pendingPriceProducts.length > 0 ? 'rgba(239, 68, 68, 0.15)' : 'rgba(255,255,255,0.05)',
+                      color: showOnlyPendingPrice ? '#ffffff' : pendingPriceProducts.length > 0 ? '#fca5a5' : '#94a3b8',
+                      border: `1px solid ${pendingPriceProducts.length > 0 ? '#ef4444' : '#334155'}`,
+                      borderRadius: 8,
+                      padding: '5px 12px',
+                      fontSize: 12,
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      boxShadow: pendingPriceProducts.length > 0 ? '0 0 10px rgba(239, 68, 68, 0.4)' : undefined
+                    }}
+                    title="Faqat narx o'zgartirish so'ralgan mahsulotlarni ko'rsatish"
+                  >
+                    <span>🔴</span>
+                    <span>Narx so'rovlari</span>
+                    {pendingPriceProducts.length > 0 && (
+                      <span style={{
+                        background: showOnlyPendingPrice ? '#ffffff' : '#ef4444',
+                        color: showOnlyPendingPrice ? '#ef4444' : '#ffffff',
+                        padding: '1px 6px',
+                        borderRadius: 10,
+                        fontSize: 11,
+                        fontWeight: 900
+                      }}>
+                        {pendingPriceProducts.length}
+                      </span>
+                    )}
+                  </button>
                 </div>
 
                 {/* Qidiruv joyi */}
@@ -6237,8 +6828,8 @@ const AdminPage: React.FC = () => {
                     placeholder="Qidiruv (Nom, ID, Kategoriya...)"
                     value={productSearch}
                     onChange={e => setProductSearch(e.target.value)}
-                    disabled={!selectedProductStoreFilter}
-                    style={{ paddingLeft: 36, paddingRight: productSearch ? 32 : 12, height: 38, fontSize: 13, background: '#0f172a', borderColor: '#334155', opacity: !selectedProductStoreFilter ? 0.6 : 1 }}
+                    disabled={!selectedProductStoreFilter && !showOnlyPendingPrice}
+                    style={{ paddingLeft: 36, paddingRight: productSearch ? 32 : 12, height: 38, fontSize: 13, background: '#0f172a', borderColor: '#334155', opacity: (!selectedProductStoreFilter && !showOnlyPendingPrice) ? 0.6 : 1 }}
                   />
                   {productSearch && (
                     <button
@@ -6252,7 +6843,7 @@ const AdminPage: React.FC = () => {
                 </div>
               </div>
 
-              {!selectedProductStoreFilter ? (
+              {!selectedProductStoreFilter && !showOnlyPendingPrice ? (
                 <div className="empty-state" style={{ padding: '48px 24px', textAlign: 'center' }}>
                   <div style={{ width: 64, height: 64, borderRadius: 16, background: 'rgba(14, 165, 233, 0.1)', border: '1px solid rgba(14, 165, 233, 0.25)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px', color: '#38bdf8' }}>
                     <Store size={32} />
@@ -6265,6 +6856,19 @@ const AdminPage: React.FC = () => {
                   </p>
 
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', maxWidth: 720, margin: '0 auto' }}>
+                    {pendingPriceProducts.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => {
+                          setSelectedProductStoreFilter('all');
+                          setShowOnlyPendingPrice(true);
+                        }}
+                        style={{ background: '#ef4444', color: '#ffffff', border: 'none', display: 'flex', alignItems: 'center', gap: 6, fontWeight: 800, padding: '8px 16px', borderRadius: 8, boxShadow: '0 2px 10px rgba(239,68,68,0.5)' }}
+                      >
+                        🔴 {pendingPriceProducts.length} ta narx so'rovini tasdiqlash
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
@@ -6318,6 +6922,22 @@ const AdminPage: React.FC = () => {
                   <thead>
                     <tr>
                       <th style={{ width: 40 }}>#</th>
+
+                      {/* Do'kon (# va Kategoriya orasida) */}
+                      <th
+                        onClick={() => handleSort('store')}
+                        style={{ cursor: 'pointer', userSelect: 'none', color: productSortField === 'store' ? '#38bdf8' : 'inherit', whiteSpace: 'nowrap' }}
+                        title="Do'kon bo'yicha saralash (A-Z / Z-A)"
+                      >
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <span>Do'kon</span>
+                          {productSortField === 'store' ? (
+                            productSortOrder === 'asc' ? <ArrowUp size={14} style={{ color: '#38bdf8' }} /> : <ArrowDown size={14} style={{ color: '#38bdf8' }} />
+                          ) : (
+                            <ArrowUpDown size={13} style={{ opacity: 0.35 }} />
+                          )}
+                        </div>
+                      </th>
                       
                       {/* Kategoriya (A-Z, Z-A) */}
                       <th
@@ -6367,22 +6987,6 @@ const AdminPage: React.FC = () => {
                         </div>
                       </th>
 
-                      {/* Rasm fayl nomi (A-Z, Z-A) */}
-                      <th
-                        onClick={() => handleSort('imageFileName')}
-                        style={{ cursor: 'pointer', userSelect: 'none', color: productSortField === 'imageFileName' ? '#38bdf8' : 'inherit' }}
-                        title="Rasm fayl nomi bo'yicha saralash (A-Z / Z-A)"
-                      >
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                          <span>Rasm fayl nomi</span>
-                          {productSortField === 'imageFileName' ? (
-                            productSortOrder === 'asc' ? <ArrowUp size={14} style={{ color: '#38bdf8' }} /> : <ArrowDown size={14} style={{ color: '#38bdf8' }} />
-                          ) : (
-                            <ArrowUpDown size={13} style={{ opacity: 0.35 }} />
-                          )}
-                        </div>
-                      </th>
-
                       <th>Rasmi</th>
 
                       {/* Narxi (O'sish / Kamayish) */}
@@ -6406,17 +7010,30 @@ const AdminPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {filteredAndSortedProducts.map((p, idx) => {
+                    {displayedProducts.map((p, idx) => {
                       const isAvail = p.isAvailable !== false;
+                      const hasPendingPrice = p.pendingEdit && p.pendingEdit.price !== undefined;
+                      const storeObj = stores.find(s => s.id === p.storeId || (s.kodi && String(s.kodi) === String(p.storeId)));
                       return (
                         <tr
                           key={p.id}
                           id={`product-row-${p.id}`}
                           onClick={() => setSelectedProductForDetail({ product: p, index: idx + 1 })}
-                          style={{ cursor: 'pointer' }}
+                          style={{
+                            cursor: 'pointer',
+                            background: hasPendingPrice ? 'rgba(239, 68, 68, 0.08)' : undefined,
+                            borderLeft: hasPendingPrice ? '4px solid #ef4444' : undefined
+                          }}
                         >
                           <td style={{ fontWeight: 600, color: '#94a3b8', fontSize: 13 }}>
                             {idx + 1}
+                          </td>
+                          {/* Do'kon ustuni (# va Kategoriya orasida) */}
+                          <td style={{ fontSize: 12, color: '#38bdf8', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                              <Store size={14} color="#0ea5e9" />
+                              {storeObj?.name || p.storeId || '—'}
+                            </span>
                           </td>
                           <td style={{ fontSize: 12, color: '#a855f7', fontWeight: 600 }}>
                             {p.categoryName ? `📁 ${p.categoryName}` : '—'}
@@ -6427,63 +7044,55 @@ const AdminPage: React.FC = () => {
                           <td style={{ fontWeight: 700, color: '#f8fafc' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                               <span>{p.name}</span>
-                              {!selectedProductStoreFilter && p.storeId && (
-                                <span style={{ fontSize: 11, color: '#0ea5e9', background: 'rgba(14, 165, 233, 0.12)', border: '1px solid rgba(14, 165, 233, 0.25)', padding: '1px 6px', borderRadius: 4, fontWeight: 600 }}>
-                                  🏪 {stores.find(s => s.id === p.storeId || (s.kodi && String(s.kodi) === String(p.storeId)))?.name || p.storeId}
-                                </span>
-                              )}
                             </div>
                             {p.pendingEdit && (
                               <div
                                 onClick={(e) => e.stopPropagation()}
                                 style={{
-                                  marginTop: 6,
-                                  background: 'rgba(245, 158, 11, 0.18)',
-                                  border: '1px solid #f59e0b',
+                                  marginTop: 8,
+                                  background: 'rgba(239, 68, 68, 0.15)',
+                                  border: '1px solid #ef4444',
                                   borderRadius: 8,
-                                  padding: '4px 8px',
-                                  fontSize: 11,
-                                  color: '#f59e0b',
+                                  padding: '6px 12px',
+                                  fontSize: 12,
+                                  color: '#fca5a5',
                                   display: 'inline-flex',
                                   alignItems: 'center',
-                                  gap: 8,
-                                  flexWrap: 'wrap'
+                                  gap: 10,
+                                  flexWrap: 'wrap',
+                                  boxShadow: '0 0 10px rgba(239, 68, 68, 0.35)'
                                 }}
                               >
                                 <span>
-                                  ⚡ Signal: {p.pendingEdit.price !== undefined ? `${p.pendingEdit.price.toLocaleString()} so'm` : ''} | {p.pendingEdit.isAvailable ? 'Mavjud ✅' : 'Tugagan 🔴'}
+                                  🔴 Narx so'rovi: <span style={{ textDecoration: 'line-through', color: '#94a3b8' }}>{p.price?.toLocaleString()} so'm</span> &rarr; <strong style={{ color: '#4ade80', fontSize: 13 }}>{p.pendingEdit.price !== undefined ? `${p.pendingEdit.price.toLocaleString()} so'm` : ''}</strong>
                                 </span>
                                 <button
                                   type="button"
                                   onClick={async () => {
                                     await updateProduct(p.id!, {
                                       price: p.pendingEdit?.price ?? p.price,
-                                      isAvailable: p.pendingEdit?.isAvailable ?? p.isAvailable,
                                       pendingEdit: null
                                     });
-                                    toast.success(`"${p.name}" uchun o'zgarish tasdiqlandi (OK)! ✅`);
-                                    await loadProducts();
+                                    toast.success(`"${p.name}" yangi narxi tasdiqlandi! (${p.pendingEdit?.price?.toLocaleString()} so'm) ✅`);
+                                    await loadProducts(selectedProductStoreFilter);
                                   }}
-                                  style={{ background: '#22c55e', color: '#fff', border: 'none', borderRadius: 6, padding: '2px 8px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
+                                  style={{ background: '#22c55e', color: '#fff', border: 'none', borderRadius: 6, padding: '4px 10px', fontSize: 11, fontWeight: 800, cursor: 'pointer' }}
                                 >
-                                  OK
+                                  OK (Tasdiqlash)
                                 </button>
                                 <button
                                   type="button"
                                   onClick={async () => {
                                     await updateProduct(p.id!, { pendingEdit: null });
-                                    toast.success("So'rov rad etildi");
-                                    await loadProducts();
+                                    toast.success("Narx so'rovi rad etildi");
+                                    await loadProducts(selectedProductStoreFilter);
                                   }}
-                                  style={{ background: '#64748b', color: '#fff', border: 'none', borderRadius: 6, padding: '2px 6px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
+                                  style={{ background: '#64748b', color: '#fff', border: 'none', borderRadius: 6, padding: '4px 8px', fontSize: 11, fontWeight: 700, cursor: 'pointer' }}
                                 >
-                                  Rad
+                                  Rad etish
                                 </button>
                               </div>
                             )}
-                          </td>
-                          <td style={{ fontSize: 12, color: '#94a3b8', fontFamily: 'monospace' }}>
-                            {p.imageFileName || '—'}
                           </td>
                           <td>
                             {p.imageUrl ? (
@@ -6493,7 +7102,12 @@ const AdminPage: React.FC = () => {
                             )}
                           </td>
                           <td style={{ color: '#0ea5e9', fontWeight: 700, whiteSpace: 'nowrap' }}>
-                            {p.price ? `${Number(p.price).toLocaleString('ru-RU')} so'm` : '—'}
+                            <div>{p.price ? `${Number(p.price).toLocaleString('ru-RU')} so'm` : '—'}</div>
+                            {p.pendingEdit?.price !== undefined && (
+                              <div style={{ fontSize: 11, color: '#f87171', fontWeight: 800, marginTop: 2 }}>
+                                🔴 {Number(p.pendingEdit.price).toLocaleString('ru-RU')} so'm
+                              </div>
+                            )}
                           </td>
                           <td onClick={(e) => e.stopPropagation()}>
                             <button
@@ -6529,6 +7143,102 @@ const AdminPage: React.FC = () => {
                   </tbody>
                 </table>
               )}
+
+              {/* Ketma-ket 100 talik ochish (Davomi) toolbar */}
+              {!productsLoading && filteredAndSortedProducts.length > 0 && (
+                <div
+                  id="products-pagination-toolbar"
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 12,
+                    marginTop: 18,
+                    padding: '14px 18px',
+                    background: 'rgba(15, 23, 42, 0.75)',
+                    borderRadius: 12,
+                    border: '1px solid #1e293b'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, color: '#94a3b8', flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 800, color: '#38bdf8', background: 'rgba(14, 165, 233, 0.15)', padding: '4px 12px', borderRadius: 8, border: '1px solid rgba(14, 165, 233, 0.3)' }}>
+                      Ko'rsatilmoqda: 1 – {displayedProducts.length} ta
+                    </span>
+                    <span>
+                      Jami mahsulotlar: <strong style={{ color: '#f1f5f9', fontWeight: 800 }}>{filteredAndSortedProducts.length}</strong> ta
+                      {products.length !== filteredAndSortedProducts.length ? ` (umumiy: ${products.length} ta)` : ''}
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                    {productDisplayLimit < filteredAndSortedProducts.length ? (
+                      <>
+                        <button
+                          type="button"
+                          id="load-more-products-btn"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => setProductDisplayLimit(prev => Math.min(prev + 100, filteredAndSortedProducts.length))}
+                          style={{
+                            background: '#0ea5e9',
+                            borderColor: '#0ea5e9',
+                            fontWeight: 800,
+                            fontSize: 13,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            padding: '8px 20px',
+                            borderRadius: 8,
+                            boxShadow: '0 4px 14px rgba(14, 165, 233, 0.4)',
+                            cursor: 'pointer'
+                          }}
+                        >
+                          <span>📥</span>
+                          <span>Davomi (Keyingi 100 tasini ochish)</span>
+                          <span style={{ fontSize: 11, background: 'rgba(255,255,255,0.25)', padding: '1px 7px', borderRadius: 10, fontWeight: 900 }}>
+                            +{Math.min(100, filteredAndSortedProducts.length - productDisplayLimit)}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-sm"
+                          onClick={() => setProductDisplayLimit(filteredAndSortedProducts.length)}
+                          style={{
+                            color: '#38bdf8',
+                            borderColor: '#0284c7',
+                            fontWeight: 700,
+                            fontSize: 12,
+                            padding: '8px 14px',
+                            borderRadius: 8,
+                            cursor: 'pointer'
+                          }}
+                          title="Barcha mahsulotlarni bir vaqtda ko'rsatish"
+                        >
+                          ⚡ Barchasini ochish ({filteredAndSortedProducts.length} ta)
+                        </button>
+                      </>
+                    ) : filteredAndSortedProducts.length > 100 ? (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                        <span style={{ color: '#4ade80', fontSize: 13, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <span>✅</span> Barcha {filteredAndSortedProducts.length} ta mahsulot to'liq ochildi
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => {
+                            setProductDisplayLimit(100);
+                            window.scrollTo({ top: 400, behavior: 'smooth' });
+                          }}
+                          style={{ color: '#94a3b8', fontSize: 12, border: '1px solid #334155', borderRadius: 6, padding: '4px 10px' }}
+                        >
+                          Dastlabki 100 taga qaytarish
+                        </button>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Excel Import Modal */}
@@ -6542,6 +7252,367 @@ const AdminPage: React.FC = () => {
                 loadCategories();
               }}
             />
+
+            {/* Do'kon mahsulotlarini tozalash modal (Ha / Yo'q tasdiqlash) */}
+            {showClearStoreModal && (
+              <div
+                className="modal-overlay"
+                style={{
+                  position: 'fixed',
+                  inset: 0,
+                  background: 'rgba(0, 0, 0, 0.75)',
+                  backdropFilter: 'blur(4px)',
+                  zIndex: 9999,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: 16
+                }}
+              >
+                <div
+                  className="modal"
+                  style={{
+                    width: '100%',
+                    maxWidth: 480,
+                    background: '#0f172a',
+                    border: '2px solid #ef4444',
+                    borderRadius: 16,
+                    padding: 24,
+                    boxShadow: '0 20px 50px rgba(239, 68, 68, 0.35)',
+                    color: '#f8fafc'
+                  }}
+                >
+                  {/* Modal Header */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 16 }}>
+                    <div
+                      style={{
+                        width: 44,
+                        height: 44,
+                        borderRadius: 12,
+                        background: 'rgba(239, 68, 68, 0.2)',
+                        border: '1px solid rgba(239, 68, 68, 0.5)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: '#ef4444',
+                        flexShrink: 0
+                      }}
+                    >
+                      <Trash2 size={24} />
+                    </div>
+                    <div>
+                      <h3 style={{ fontSize: 18, fontWeight: 800, margin: 0, color: '#f8fafc' }}>
+                        Do'kon mahsulotlarini tozalash
+                      </h3>
+                      <p style={{ margin: '2px 0 0', fontSize: 13, color: '#94a3b8' }}>
+                        Aynan shu do'kondagi barcha mahsulotlarni o'chirish
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Do'kon tanlash */}
+                  <div style={{ background: '#1e293b', borderRadius: 12, padding: 14, marginBottom: 16, border: '1px solid #334155' }}>
+                    <label style={{ display: 'block', fontSize: 12, fontWeight: 700, color: '#94a3b8', marginBottom: 6 }}>
+                      Tozalanadigan do'kon:
+                    </label>
+                    <select
+                      className="form-select"
+                      value={clearTargetStoreId}
+                      onChange={e => setClearTargetStoreId(e.target.value)}
+                      disabled={isClearingStoreProducts}
+                      style={{
+                        width: '100%',
+                        background: '#0f172a',
+                        borderColor: '#ef4444',
+                        color: '#f8fafc',
+                        fontWeight: 700,
+                        fontSize: 14,
+                        height: 40,
+                        borderRadius: 8
+                      }}
+                    >
+                      {stores.map(s => {
+                        const pCount = products.filter(p => p.storeId === s.id || (s.kodi && String(p.storeId) === String(s.kodi))).length;
+                        return (
+                          <option key={s.id} value={s.id}>
+                            🏪 {s.name} {s.kodi ? `[${s.kodi}]` : ''} ({pCount} ta mahsulot)
+                          </option>
+                        );
+                      })}
+                    </select>
+
+                    {(() => {
+                      const targetStore = stores.find(s => s.id === clearTargetStoreId);
+                      const storeProdsCount = products.filter(p => p.storeId === clearTargetStoreId || (targetStore?.kodi && String(p.storeId) === String(targetStore.kodi))).length;
+                      return (
+                        <div style={{ marginTop: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 13 }}>
+                          <span style={{ color: '#94a3b8' }}>Do'kondagi mahsulotlar soni:</span>
+                          <span style={{ fontWeight: 800, color: storeProdsCount > 0 ? '#fca5a5' : '#4ade80' }}>
+                            {storeProdsCount} ta mahsulot
+                          </span>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Warning Box */}
+                  <div
+                    style={{
+                      background: 'rgba(239, 68, 68, 0.12)',
+                      border: '1px solid rgba(239, 68, 68, 0.35)',
+                      borderRadius: 10,
+                      padding: '12px 14px',
+                      marginBottom: 18,
+                      fontSize: 13,
+                      lineHeight: 1.5,
+                      color: '#fca5a5'
+                    }}
+                  >
+                    ⚠️ <strong>Diqqat:</strong> Agar <strong>Ha</strong> bosilsa, aynan shu do'kondagi <strong>barcha mahsulotlar butunlay o'chirib tashlanadi</strong> va do'kon yangi ochilgandek mahsulotlarsiz ko'rinadi.
+                  </div>
+
+                  <div style={{ fontSize: 14, fontWeight: 700, color: '#f8fafc', textAlign: 'center', marginBottom: 18 }}>
+                    Rostdan ham barcha mahsulotlarni o'chirishni tasdiqlaysizmi?
+                  </div>
+
+                  {/* Ha / Yo'q tugmalari */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setShowClearStoreModal(false)}
+                      disabled={isClearingStoreProducts}
+                      style={{
+                        background: '#334155',
+                        color: '#f8fafc',
+                        fontWeight: 700,
+                        padding: '12px 20px',
+                        borderRadius: 10,
+                        fontSize: 14,
+                        border: 'none',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Yo'q
+                    </button>
+
+                    <button
+                      id="confirm-clear-store-btn"
+                      type="button"
+                      className="btn btn-danger"
+                      onClick={handleConfirmClearStoreProducts}
+                      disabled={isClearingStoreProducts || !clearTargetStoreId}
+                      style={{
+                        background: '#ef4444',
+                        borderColor: '#ef4444',
+                        color: '#ffffff',
+                        fontWeight: 800,
+                        padding: '12px 20px',
+                        borderRadius: 10,
+                        fontSize: 14,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 8,
+                        boxShadow: '0 4px 14px rgba(239, 68, 68, 0.5)',
+                        cursor: isClearingStoreProducts ? 'not-allowed' : 'pointer'
+                      }}
+                    >
+                      {isClearingStoreProducts ? (
+                        <>
+                          <Loader2 size={16} className="animate-spin" /> Tozalanmoqda...
+                        </>
+                      ) : (
+                        <>
+                          <Trash2 size={16} /> Ha
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Mahsulotlarni Excelga eksport qilish modal */}
+            {showExportModal && (
+              <div
+                className="modal-overlay"
+                style={{
+                  position: 'fixed',
+                  inset: 0,
+                  background: 'rgba(0, 0, 0, 0.75)',
+                  backdropFilter: 'blur(4px)',
+                  zIndex: 9999,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: 16
+                }}
+              >
+                <div
+                  className="modal"
+                  style={{
+                    width: '100%',
+                    maxWidth: 480,
+                    background: '#0f172a',
+                    border: '2px solid #10b981',
+                    borderRadius: 16,
+                    padding: 24,
+                    boxShadow: '0 20px 50px rgba(16, 185, 129, 0.25)',
+                    color: '#f8fafc'
+                  }}
+                >
+                  {/* Header */}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 18 }}>
+                    <div
+                      style={{
+                        width: 44,
+                        height: 44,
+                        borderRadius: 12,
+                        background: 'rgba(16, 185, 129, 0.18)',
+                        border: '1px solid rgba(16, 185, 129, 0.45)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: '#34d399',
+                        flexShrink: 0
+                      }}
+                    >
+                      <FileSpreadsheet size={24} />
+                    </div>
+                    <div>
+                      <h3 style={{ fontSize: 18, fontWeight: 800, margin: 0, color: '#f8fafc' }}>
+                        Mahsulotlarni Excelga Eksport qilish
+                      </h3>
+                      <p style={{ margin: '2px 0 0', fontSize: 13, color: '#94a3b8' }}>
+                        Istalgan do'kon mahsulotlarini .xlsx faylida yuklab oling
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Store Selection */}
+                  <div style={{ background: '#1e293b', borderRadius: 12, padding: 16, marginBottom: 18, border: '1px solid #334155' }}>
+                    <label style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#e2e8f0', marginBottom: 8 }}>
+                      Qaysi do'kon mahsulotlarini yuklab olmoqchisiz?
+                    </label>
+                    <select
+                      className="form-select"
+                      value={exportTargetStoreId}
+                      onChange={e => setExportTargetStoreId(e.target.value)}
+                      disabled={isExporting}
+                      style={{
+                        width: '100%',
+                        background: '#0f172a',
+                        borderColor: '#10b981',
+                        color: '#f8fafc',
+                        fontWeight: 700,
+                        fontSize: 14,
+                        height: 42,
+                        borderRadius: 8
+                      }}
+                    >
+                      <option value="all">
+                        🏪 Barcha do'konlar (barcha mahsulotlar jamlanmasi)
+                      </option>
+                      {stores.map(s => {
+                        const pCount = products.filter(p => p.storeId === s.id || (s.kodi && String(p.storeId) === String(s.kodi))).length;
+                        return (
+                          <option key={s.id} value={s.id}>
+                            🏪 {s.name} {s.kodi ? `[${s.kodi}]` : ''} {pCount > 0 ? `(${pCount} ta)` : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+
+                    {(() => {
+                      const targetStore = stores.find(s => s.id === exportTargetStoreId);
+                      const storeProdsCount = exportTargetStoreId === 'all'
+                        ? products.length
+                        : products.filter(p => p.storeId === exportTargetStoreId || (targetStore?.kodi && String(p.storeId) === String(targetStore.kodi))).length;
+                      return (
+                        <div style={{ marginTop: 12, padding: '10px 12px', background: 'rgba(15, 23, 42, 0.7)', borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 13 }}>
+                          <span style={{ color: '#94a3b8' }}>Kutilayotgan mahsulotlar:</span>
+                          <span style={{ fontWeight: 800, color: '#34d399' }}>
+                            {storeProdsCount > 0 ? `${storeProdsCount} ta mahsulot` : "Mahsulotlar yuklanadi"}
+                          </span>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Info / Description */}
+                  <div
+                    style={{
+                      background: 'rgba(14, 165, 233, 0.08)',
+                      border: '1px solid rgba(14, 165, 233, 0.25)',
+                      borderRadius: 10,
+                      padding: '12px 14px',
+                      marginBottom: 20,
+                      fontSize: 12,
+                      color: '#94a3b8',
+                      lineHeight: 1.5
+                    }}
+                  >
+                    📊 <strong>Ma'lumot:</strong> Yuklab olingan Excel (.xlsx) faylida mahsulot nomi, narxi, ID kodi, kategoriyasi, holati va tavsifi to'liq joylashadi.
+                  </div>
+
+                  {/* Buttons */}
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setShowExportModal(false)}
+                      disabled={isExporting}
+                      style={{
+                        background: '#334155',
+                        color: '#f8fafc',
+                        fontWeight: 700,
+                        padding: '12px 20px',
+                        borderRadius: 10,
+                        fontSize: 14,
+                        border: 'none',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Bekor qilish
+                    </button>
+
+                    <button
+                      id="download-excel-btn"
+                      type="button"
+                      className="btn btn-primary"
+                      onClick={handleExportProductsToExcel}
+                      disabled={isExporting}
+                      style={{
+                        background: '#10b981',
+                        borderColor: '#10b981',
+                        color: '#ffffff',
+                        fontWeight: 800,
+                        padding: '12px 20px',
+                        borderRadius: 10,
+                        fontSize: 14,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 8,
+                        boxShadow: '0 4px 14px rgba(16, 185, 129, 0.45)',
+                        cursor: isExporting ? 'not-allowed' : 'pointer'
+                      }}
+                    >
+                      {isExporting ? (
+                        <>
+                          <Loader2 size={16} className="animate-spin" /> Yuklanmoqda...
+                        </>
+                      ) : (
+                        <>
+                          <FileDown size={16} /> Excel Yuklab Olish
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -6935,18 +8006,6 @@ const AdminPage: React.FC = () => {
                         placeholder="+998 (90) 123-45-67"
                         value={storePhone}
                         onChange={handlePhoneChange}
-                      />
-                    </div>
-
-                    {/* Ish vaqti */}
-                    <div className="form-group">
-                      <label className="form-label" style={{ fontWeight: 600, color: '#38bdf8' }}>⏰ Ish vaqti (masalan: 08:00 - 23:00 / 24/7)</label>
-                      <input
-                        type="text"
-                        className="form-input"
-                        placeholder="08:00 - 23:00"
-                        value={storeHours}
-                        onChange={e => setStoreHours(e.target.value)}
                       />
                     </div>
 
@@ -7408,6 +8467,102 @@ const AdminPage: React.FC = () => {
                       </div>
                     </div>
 
+                    {/* 17. Do'konni Majburlab Yopish */}
+                    <div className="form-group" style={{
+                      gridColumn: '1 / -1',
+                      background: storeIsForceClosed ? 'rgba(239, 68, 68, 0.08)' : '#0f172a',
+                      border: storeIsForceClosed ? '1.5px solid #ef4444' : '1px solid #334155',
+                      padding: 16,
+                      borderRadius: 12
+                    }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
+                        <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 14, margin: 0, color: storeIsForceClosed ? '#f87171' : '#f8fafc' }}>
+                          <span>🚫 17. Do'konni Majburlab Yopish</span>
+                        </label>
+                        <span style={{
+                          fontSize: 11,
+                          fontWeight: 800,
+                          padding: '2px 8px',
+                          borderRadius: 6,
+                          background: storeIsForceClosed ? 'rgba(239, 68, 68, 0.25)' : 'rgba(34, 197, 94, 0.2)',
+                          color: storeIsForceClosed ? '#fca5a5' : '#4ade80',
+                          border: storeIsForceClosed ? '1px solid #ef4444' : '1px solid #22c55e'
+                        }}>
+                          {storeIsForceClosed ? '🚫 MAJBURLAB YOPILGAN' : '🟢 OCHIQ VA FAOL'}
+                        </span>
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginTop: 8 }}>
+                        <button
+                          type="button"
+                          onClick={() => setStoreIsForceClosed(true)}
+                          style={{
+                            height: 40,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 8,
+                            borderRadius: 8,
+                            background: storeIsForceClosed ? '#ef4444' : 'rgba(239, 68, 68, 0.1)',
+                            border: storeIsForceClosed ? '2px solid #ef4444' : '1px solid #475569',
+                            color: storeIsForceClosed ? '#ffffff' : '#fca5a5',
+                            fontWeight: 800,
+                            fontSize: 13,
+                            cursor: 'pointer',
+                            boxShadow: storeIsForceClosed ? '0 0 12px rgba(239, 68, 68, 0.5)' : 'none',
+                            transition: 'all 0.15s ease'
+                          }}
+                        >
+                          <span>🚫 Majburlab yopish</span>
+                          {storeIsForceClosed && <span>✓</span>}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setStoreIsForceClosed(false)}
+                          style={{
+                            height: 40,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 8,
+                            borderRadius: 8,
+                            background: !storeIsForceClosed ? '#22c55e' : 'rgba(34, 197, 94, 0.1)',
+                            border: !storeIsForceClosed ? '2px solid #22c55e' : '1px solid #475569',
+                            color: !storeIsForceClosed ? '#ffffff' : '#86efac',
+                            fontWeight: 800,
+                            fontSize: 13,
+                            cursor: 'pointer',
+                            boxShadow: !storeIsForceClosed ? '0 0 12px rgba(34, 197, 94, 0.5)' : 'none',
+                            transition: 'all 0.15s ease'
+                          }}
+                        >
+                          <span>🟢 Ochish</span>
+                          {!storeIsForceClosed && <span>✓</span>}
+                        </button>
+                      </div>
+                      <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 6 }}>
+                        Agar do'kon majburlab yopilsa tizimdan o'chib ketmaydi, faqat mijozlarga nologin/login sahifalarida ko'rinmay qoladi.
+                      </div>
+                    </div>
+
+                    {/* 18. Ish vaqti (Eng oxirgi parametr) */}
+                    <div className="form-group" style={{ gridColumn: '1 / -1', background: '#0f172a', border: '1px solid #334155', padding: 16, borderRadius: 12 }}>
+                      <label className="form-label" style={{ fontWeight: 700, fontSize: 14, color: '#38bdf8', marginBottom: 6, display: 'block' }}>
+                        ⏰ 18. Ish vaqti (masalan: 08:00 - 23:00 / 24/7)
+                      </label>
+                      <input
+                        type="text"
+                        className="form-input"
+                        placeholder="08:00 - 23:00"
+                        value={storeHours}
+                        onChange={e => setStoreHours(e.target.value)}
+                        style={{ background: '#1e293b', color: '#fff' }}
+                      />
+                      <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>
+                        Do'konning kunlik ish grafigi (Mijozlarga ochiq/yopiqligini ko'rsatadi).
+                      </div>
+                    </div>
                   </div>
 
                   <div style={{ display: 'flex', gap: 12, marginTop: 12 }}>
@@ -7448,7 +8603,9 @@ const AdminPage: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody>
-                      {stores.map((s, i) => (
+                      {stores.map((s, i) => {
+                        const storePendingCount = pendingPriceProducts.filter(p => p.storeId === s.id || (s.kodi && String(p.storeId) === String(s.kodi))).length;
+                        return (
                         <tr
                           key={s.id || i}
                           id={`store-row-${s.id || i}`}
@@ -7456,7 +8613,12 @@ const AdminPage: React.FC = () => {
                             setSelectedStoreModal(s);
                             setShowStoreModal(true);
                           }}
-                          style={{ cursor: 'pointer' }}
+                          style={{
+                            cursor: 'pointer',
+                            background: storePendingCount > 0 ? 'rgba(239, 68, 68, 0.08)' : s.isForceClosed ? 'rgba(239, 68, 68, 0.04)' : undefined,
+                            borderLeft: storePendingCount > 0 ? '4px solid #ef4444' : s.isForceClosed ? '4px solid #f87171' : undefined,
+                            opacity: s.isForceClosed ? 0.9 : 1
+                          }}
                           title="Do'kon ma'lumotlarini ko'rish uchun bosing"
                         >
                           <td style={{ color: 'var(--text-muted)', fontSize: 13 }}>{i + 1}</td>
@@ -7475,7 +8637,57 @@ const AdminPage: React.FC = () => {
                             </span>
                           </td>
                           <td style={{ fontWeight: 700, color: '#f8fafc' }}>
-                            <span>🏪 {s.name}</span>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <span>🏪 {s.name}</span>
+                              {s.isForceClosed && (
+                                <span
+                                  style={{
+                                    background: 'rgba(239, 68, 68, 0.2)',
+                                    color: '#f87171',
+                                    border: '1px solid #ef4444',
+                                    borderRadius: 6,
+                                    padding: '2px 7px',
+                                    fontSize: 11,
+                                    fontWeight: 800,
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 4
+                                  }}
+                                  title="Do'kon majburlab yopilgan (Mijozlarga ko'rinmaydi)"
+                                >
+                                  🚫 Yopilgan
+                                </span>
+                              )}
+                              {storePendingCount > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedProductStoreFilter(s.id!);
+                                    setShowOnlyPendingPrice(true);
+                                    setActiveTab('products');
+                                  }}
+                                  style={{
+                                    background: '#ef4444',
+                                    color: '#ffffff',
+                                    border: 'none',
+                                    borderRadius: 6,
+                                    padding: '2px 8px',
+                                    fontSize: 11,
+                                    fontWeight: 900,
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                    boxShadow: '0 0 10px rgba(239, 68, 68, 0.7)'
+                                  }}
+                                  title="Ushbu do'konning narx so'rovlarini ko'rish"
+                                >
+                                  <span>🔴</span>
+                                  <span>{storePendingCount} ta narx so'rovi</span>
+                                </button>
+                              )}
+                            </div>
                           </td>
                           <td>
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, maxWidth: 180 }}>
@@ -7516,7 +8728,8 @@ const AdminPage: React.FC = () => {
                             {s.listName || '—'}
                           </td>
                         </tr>
-                      ))}
+                      );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -7811,8 +9024,24 @@ const AdminPage: React.FC = () => {
                             
                             {/* Do'kon nomi */}
                             <td>
-                              <div style={{ fontWeight: 700, color: '#f8fafc', display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <div style={{ fontWeight: 700, color: '#f8fafc', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                                 <span>🏪 {s.name}</span>
+                                {s.isForceClosed && (
+                                  <span
+                                    style={{
+                                      background: 'rgba(239, 68, 68, 0.2)',
+                                      color: '#f87171',
+                                      border: '1px solid #ef4444',
+                                      borderRadius: 6,
+                                      padding: '1px 6px',
+                                      fontSize: 10,
+                                      fontWeight: 800
+                                    }}
+                                    title="Do'kon majburlab yopilgan"
+                                  >
+                                    🚫 Yopilgan
+                                  </span>
+                                )}
                               </div>
                               {s.owner && <div style={{ fontSize: 11, color: '#94a3b8' }}>{s.owner}</div>}
                             </td>
@@ -9663,6 +10892,15 @@ const AdminPage: React.FC = () => {
         store={selectedStoreModal}
         currentStandardFee={parseInt(settingDeliveryFee || '15000', 10)}
         currentStandardCommission={parseFloat(settingDefaultCommission || '10')}
+        pendingPriceCount={selectedStoreModal ? pendingPriceProducts.filter(p => p.storeId === selectedStoreModal.id || (selectedStoreModal.kodi && String(p.storeId) === String(selectedStoreModal.kodi))).length : 0}
+        onViewPendingPrices={() => {
+          if (selectedStoreModal) {
+            setSelectedProductStoreFilter(selectedStoreModal.id!);
+            setShowOnlyPendingPrice(true);
+            setActiveTab('products');
+            setShowStoreModal(false);
+          }
+        }}
         onClose={() => {
           setShowStoreModal(false);
           setSelectedStoreModal(null);

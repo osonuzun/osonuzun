@@ -126,10 +126,14 @@ const HomePage: React.FC = () => {
 
   // Scroll to top whenever selected store changes
   useEffect(() => {
+    if (selectedStoreId && activeStore?.isForceClosed) {
+      setSelectedStoreId(null);
+      return;
+    }
     window.scrollTo({ top: 0, behavior: 'instant' });
     document.documentElement.scrollTop = 0;
     document.body.scrollTop = 0;
-  }, [selectedStoreId]);
+  }, [selectedStoreId, activeStore]);
 
   // Filter products for selected store
   useEffect(() => {

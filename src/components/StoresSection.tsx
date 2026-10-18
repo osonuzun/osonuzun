@@ -155,21 +155,38 @@ interface PanoramaStoreCardProps {
   onSelectStore: (store: StoreType) => void;
 }
 
-// 3-Second Panorama Rotating Store Card on White Background
+// Panorama Rotating Store Card with smooth left-to-right slide transition
 export const PanoramaStoreCard: React.FC<PanoramaStoreCardProps> = ({ store, index, onSelectStore }) => {
   const images = (store.images && store.images.length > 0)
     ? store.images
     : ['https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=600&auto=format&fit=crop&q=80'];
 
   const [currentImgIndex, setCurrentImgIndex] = useState(0);
+  const [prevImgIndex, setPrevImgIndex] = useState<number | null>(null);
+  const [isAnimating, setIsAnimating] = useState(false);
+  const [isHovered, setIsHovered] = useState(false);
 
   useEffect(() => {
-    if (images.length <= 1) return;
+    if (images.length <= 1 || isHovered) return;
     const interval = setInterval(() => {
-      setCurrentImgIndex(prev => (prev + 1) % images.length);
-    }, 3000); // Rotates every 3 seconds
+      setCurrentImgIndex(prev => {
+        const next = (prev + 1) % images.length;
+        setPrevImgIndex(prev);
+        setIsAnimating(true);
+        return next;
+      });
+    }, 3500); // Rotates every 3.5 seconds with smooth slide
     return () => clearInterval(interval);
-  }, [images.length]);
+  }, [images.length, isHovered]);
+
+  useEffect(() => {
+    if (!isAnimating) return;
+    const timer = setTimeout(() => {
+      setIsAnimating(false);
+      setPrevImgIndex(null);
+    }, 700);
+    return () => clearTimeout(timer);
+  }, [isAnimating]);
 
   const { isOpen, hoursText } = isStoreOpen(store.hours, store.manualStatus);
 
@@ -191,17 +208,56 @@ export const PanoramaStoreCard: React.FC<PanoramaStoreCardProps> = ({ store, ind
       }}
       className="store-panorama-card hover-card"
     >
-      {/* Panorama Image Carousel Box (16:9 Format) */}
-      <div style={{ position: 'relative', width: '100%', aspectRatio: '16 / 9', background: '#f1f5f9', overflow: 'hidden' }}>
+      {/* Panorama Image Carousel Box (16:9 Format) with smooth Left-to-Right slide */}
+      <div
+        onMouseEnter={() => setIsHovered(true)}
+        onMouseLeave={() => setIsHovered(false)}
+        style={{
+          position: 'relative',
+          width: '100%',
+          aspectRatio: '16 / 9',
+          background: '#0f172a',
+          overflow: 'hidden'
+        }}
+      >
+        {/* Outgoing Image sliding out to the right */}
+        {isAnimating && prevImgIndex !== null && (
+          <img
+            key={`prev-${prevImgIndex}-${images[prevImgIndex]}`}
+            src={images[prevImgIndex]}
+            alt={store.name}
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              width: '100%',
+              height: '100%',
+              objectFit: 'cover',
+              filter: isOpen ? 'none' : 'grayscale(60%) brightness(80%)',
+              animation: 'storeImgSlideOutRight 0.7s cubic-bezier(0.25, 1, 0.5, 1) forwards',
+              willChange: 'transform',
+              zIndex: 1
+            }}
+          />
+        )}
+
+        {/* Incoming / Current Image entering from the left */}
         <img
+          key={`curr-${currentImgIndex}-${images[currentImgIndex]}`}
           src={images[currentImgIndex]}
           alt={store.name}
           style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
             width: '100%',
             height: '100%',
             objectFit: 'cover',
             filter: isOpen ? 'none' : 'grayscale(60%) brightness(80%)',
-            transition: 'opacity 0.5s ease-in-out',
+            animation: isAnimating ? 'storeImgSlideInLeft 0.7s cubic-bezier(0.25, 1, 0.5, 1) forwards' : 'none',
+            transform: isAnimating ? undefined : 'translateX(0%)',
+            willChange: 'transform',
+            zIndex: 2
           }}
         />
 
@@ -266,14 +322,14 @@ export const PanoramaStoreCard: React.FC<PanoramaStoreCardProps> = ({ store, ind
           </span>
         </div>
 
-        {/* Bottom-Left Overlay: Store Name directly on image */}
+        {/* Bottom-Left Overlay: Store Name directly on image (Enlarged font) */}
         <div style={{
           position: 'absolute',
           bottom: 0,
           left: 0,
           right: 0,
-          padding: '22px 8px 6px 8px',
-          background: 'linear-gradient(to top, rgba(15, 23, 42, 0.88) 0%, rgba(15, 23, 42, 0.35) 60%, transparent 100%)',
+          padding: '28px 10px 8px 10px',
+          background: 'linear-gradient(to top, rgba(15, 23, 42, 0.92) 0%, rgba(15, 23, 42, 0.4) 65%, transparent 100%)',
           display: 'flex',
           alignItems: 'flex-end',
           justifyContent: 'space-between',
@@ -281,33 +337,34 @@ export const PanoramaStoreCard: React.FC<PanoramaStoreCardProps> = ({ store, ind
           pointerEvents: 'none'
         }}>
           <h3 style={{
-            fontSize: 14,
+            fontSize: 18,
             fontWeight: 800,
             color: '#ffffff',
             margin: 0,
-            textShadow: '0 1px 4px rgba(0,0,0,0.85)',
-            maxWidth: '82%',
+            textShadow: '0 2px 6px rgba(0,0,0,0.95), 0 1px 3px rgba(0,0,0,0.85)',
+            maxWidth: '85%',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap',
-            lineHeight: 1.25
+            lineHeight: 1.25,
+            letterSpacing: '-0.01em'
           }}>
             {store.name}
           </h3>
         </div>
 
-        {/* 3-sec rotation indicator dots at bottom-right */}
+        {/* Rotation indicator dots at bottom-right */}
         {images.length > 1 && (
-          <div style={{ position: 'absolute', bottom: 7, right: 8, display: 'flex', gap: 3, zIndex: 10 }}>
+          <div style={{ position: 'absolute', bottom: 8, right: 8, display: 'flex', gap: 3, zIndex: 10 }}>
             {images.map((_, idx) => (
               <div
                 key={idx}
                 style={{
-                  width: currentImgIndex === idx ? 10 : 4,
+                  width: currentImgIndex === idx ? 12 : 4,
                   height: 4,
                   borderRadius: 2,
                   background: currentImgIndex === idx ? '#38bdf8' : 'rgba(255,255,255,0.75)',
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.5)',
+                  boxShadow: '0 1px 3px rgba(0,0,0,0.6)',
                   transition: 'all 0.3s ease'
                 }}
               />
@@ -394,6 +451,8 @@ export const StoresSection: React.FC<StoresSectionProps> = ({
   });
 
   const filteredStores = combinedStores.filter(store => {
+    // Agar do'kon majburlab yopilgan bo'lsa mijozlarga (login/nologin) mutlaqo ko'rinmaydi
+    if (store.isForceClosed) return false;
     if (storeSearchQuery.trim()) {
       const q = storeSearchQuery.toLowerCase();
       return store.name.toLowerCase().includes(q) || (store.address || '').toLowerCase().includes(q);
