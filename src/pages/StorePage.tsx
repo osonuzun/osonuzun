@@ -11,7 +11,7 @@ import { isStoreOpen, getStoreTimingDetails } from '../components/StoresSection'
 import { ensureAuth } from '../firebase/auth';
 import { updateProduct } from '../firebase/firestore';
 import {
-  subscribeAllOrders, getStores, getProductsByStore, updateOrderPreparationStatus, getCategories, updateStore,
+  subscribeAllOrders, getOrderById, getStores, getProductsByStore, updateOrderPreparationStatus, getCategories, updateStore,
   subscribeStores, subscribeProductsStore, updateOrderStatus, updateOrderReceipt, subscribeAdminSettings
 } from '../firebase/firestore';
 import { Order, StoreSession, Store as StoreType, Product, Category, AdminSettings } from '../types';
@@ -380,10 +380,24 @@ const StorePage: React.FC = () => {
     ensureAuth();
   }, []);
 
-  // Modals & Alerts
-  const [newOrderAlert, setNewOrderAlert] = useState<Order | null>(null);
-  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
-  const [cashConfirmModalOrder, setCashConfirmModalOrder] = useState<Order | null>(null);
+  // Modals & Alerts (ID-based single source of truth from allOrders)
+  const [newOrderAlertId, setNewOrderAlertId] = useState<string | null>(null);
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [cashConfirmOrderId, setCashConfirmOrderId] = useState<string | null>(null);
+
+  const newOrderAlert = useMemo(
+    () => (newOrderAlertId ? allOrders.find(o => o.id === newOrderAlertId) || null : null),
+    [allOrders, newOrderAlertId]
+  );
+  const selectedOrder = useMemo(
+    () => (selectedOrderId ? allOrders.find(o => o.id === selectedOrderId) || null : null),
+    [allOrders, selectedOrderId]
+  );
+  const cashConfirmModalOrder = useMemo(
+    () => (cashConfirmOrderId ? allOrders.find(o => o.id === cashConfirmOrderId) || null : null),
+    [allOrders, cashConfirmOrderId]
+  );
+
   const [selectedProductModal, setSelectedProductModal] = useState<Product | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [preparationNoteInput, setPreparationNoteInput] = useState('');
@@ -523,66 +537,62 @@ const StorePage: React.FC = () => {
 
   const prevOrderIdsRef = React.useRef<Set<string> | null>(null);
 
-  // 2. Realtime subscribe to orders
+  // 2. Realtime subscribe to orders (ensure Firebase Auth is ready first)
   useEffect(() => {
     if (!session) return;
 
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
     setLoading(true);
-    const unsubscribe = subscribeAllOrders((orders) => {
-      const myStoreOrders = orders.filter(order => {
-        if (order.status === 'purged') return false;
-        if (order.storeId === session.id) return true;
-        if (order.items && order.items.some(item => item.storeId === session.id)) return true;
-        return false;
-      });
 
-      const currentIds = new Set(myStoreOrders.map(o => o.id).filter(Boolean) as string[]);
+    (async () => {
+      await ensureAuth();
+      if (!active) return;
 
-      if (prevOrderIdsRef.current !== null) {
-        let brandNewOrder: Order | undefined;
-        for (const id of currentIds) {
-          if (!prevOrderIdsRef.current.has(id)) {
-            brandNewOrder = myStoreOrders.find(o => o.id === id);
-            break;
+      unsubscribe = subscribeAllOrders((orders) => {
+        const myStoreOrders = orders.filter(order => {
+          if (order.status === 'purged') return false;
+          if (order.storeId === session.id) return true;
+          if (order.items && order.items.some(item => item.storeId === session.id)) return true;
+          return false;
+        });
+
+        const currentIds = new Set(myStoreOrders.map(o => o.id).filter(Boolean) as string[]);
+
+        if (prevOrderIdsRef.current !== null) {
+          let brandNewOrder: Order | undefined;
+          for (const id of currentIds) {
+            if (!prevOrderIdsRef.current.has(id)) {
+              brandNewOrder = myStoreOrders.find(o => o.id === id);
+              break;
+            }
+          }
+
+          if (brandNewOrder && brandNewOrder.id) {
+            const ordNum = formatOrderId(brandNewOrder);
+            const priceStr = (Number(brandNewOrder.totalPrice) || 0).toLocaleString('ru-RU');
+            setNewOrderAlertId(brandNewOrder.id);
+            sendOrderSystemNotification({
+              title: "🔔 Do'konga yangi buyurtma keldi!",
+              body: `Buyurtma #${ordNum} | Mijoz: ${brandNewOrder.userName || 'Mijoz'} | Summa: ${priceStr} so'm`,
+              orderId: brandNewOrder.id,
+              url: '/storepage',
+              soundDuration: 30
+            });
+            toast.success(`🔔 Do'konga yangi buyurtma keldi! (#${ordNum})`, { duration: 6000 });
           }
         }
 
-        if (brandNewOrder) {
-          const ordNum = formatOrderId(brandNewOrder);
-          const priceStr = (Number(brandNewOrder.totalPrice) || 0).toLocaleString('ru-RU');
-          setNewOrderAlert(brandNewOrder);
-          sendOrderSystemNotification({
-            title: "🔔 Do'konga yangi buyurtma keldi!",
-            body: `Buyurtma #${ordNum} | Mijoz: ${brandNewOrder.userName || 'Mijoz'} | Summa: ${priceStr} so'm`,
-            orderId: brandNewOrder.id,
-            url: '/store',
-            soundDuration: 30
-          });
-          toast.success(`🔔 Do'konga yangi buyurtma keldi! (#${ordNum})`, { duration: 6000 });
-        }
-      }
+        prevOrderIdsRef.current = currentIds;
+        setAllOrders(myStoreOrders);
+        setLoading(false);
+      });
+    })();
 
-      prevOrderIdsRef.current = currentIds;
-      setAllOrders(myStoreOrders);
-      setSelectedOrder(prev => {
-        if (!prev || !prev.id) return null;
-        const updated = myStoreOrders.find(o => o.id === prev.id);
-        return updated || prev;
-      });
-      setNewOrderAlert(prev => {
-        if (!prev || !prev.id) return null;
-        const updated = myStoreOrders.find(o => o.id === prev.id);
-        return updated || null;
-      });
-      setCashConfirmModalOrder(prev => {
-        if (!prev || !prev.id) return null;
-        const updated = myStoreOrders.find(o => o.id === prev.id);
-        return updated || null;
-      });
-      setLoading(false);
-    });
-
-    return () => unsubscribe();
+    return () => {
+      active = false;
+      if (typeof unsubscribe === 'function') unsubscribe();
+    };
   }, [session]);
 
   const handleLogout = () => {
@@ -748,10 +758,13 @@ const StorePage: React.FC = () => {
         toast.success("Holat yangilandi");
       }
 
+      const noteText = note || preparationNoteInput.trim() || undefined;
       setPreparationNoteInput('');
-      if (selectedOrder && selectedOrder.id === orderId) {
-        setSelectedOrder(prev => prev ? { ...prev, preparationStatus: status, preparationNote: note || preparationNoteInput.trim() || prev.preparationNote } : null);
-      }
+      setAllOrders(prev => prev.map(o => (
+        o.id === orderId
+          ? { ...o, preparationStatus: status, ...(noteText !== undefined ? { preparationNote: noteText } : {}) }
+          : o
+      )));
     } catch (err) {
       console.error(err);
       toast.dismiss('prepStatus');
@@ -842,9 +855,16 @@ const StorePage: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                const latestOrder = (newOrderAlert.id && allOrders.find(o => o.id === newOrderAlert.id)) || newOrderAlert;
-                setSelectedOrder(latestOrder);
-                setNewOrderAlert(null);
+                const targetId = newOrderAlert.id;
+                if (targetId) {
+                  setSelectedOrderId(targetId);
+                  getOrderById(targetId).then((fresh) => {
+                    if (fresh && fresh.id) {
+                      setAllOrders(prev => prev.map(o => o.id === fresh.id ? fresh : o));
+                    }
+                  }).catch(console.warn);
+                }
+                setNewOrderAlertId(null);
                 stopOrderNotificationSound();
               }}
               style={{
@@ -865,7 +885,7 @@ const StorePage: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                setNewOrderAlert(null);
+                setNewOrderAlertId(null);
                 stopOrderNotificationSound();
               }}
               style={{
@@ -918,7 +938,7 @@ const StorePage: React.FC = () => {
               <button
                 onClick={() => {
                   setActiveTab('profile');
-                  setSelectedOrder(null);
+                  setSelectedOrderId(null);
                   setSelectedProductModal(null);
                   setIsExcelImportOpen(false);
                   window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -970,7 +990,7 @@ const StorePage: React.FC = () => {
             <button
               onClick={() => {
                 setActiveTab('orders');
-                setSelectedOrder(null);
+                setSelectedOrderId(null);
                 setSelectedProductModal(null);
                 setIsExcelImportOpen(false);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -998,7 +1018,7 @@ const StorePage: React.FC = () => {
             <button
               onClick={() => {
                 setActiveTab('products');
-                setSelectedOrder(null);
+                setSelectedOrderId(null);
                 setSelectedProductModal(null);
                 setIsExcelImportOpen(false);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1026,7 +1046,7 @@ const StorePage: React.FC = () => {
             <button
               onClick={() => {
                 setActiveTab('reports');
-                setSelectedOrder(null);
+                setSelectedOrderId(null);
                 setSelectedProductModal(null);
                 setIsExcelImportOpen(false);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1283,7 +1303,7 @@ const StorePage: React.FC = () => {
                     return (
                       <div
                         key={order.id}
-                        onClick={() => setSelectedOrder(order)}
+                        onClick={() => setSelectedOrderId(order.id || null)}
                         style={{
                           background: isAwaitingPay ? 'linear-gradient(to right, #faf5ff, #ffffff)' : '#ffffff',
                           border: isAwaitingPay ? '1.5px solid #c084fc' : '1px solid #e2e8f0',
@@ -1950,7 +1970,7 @@ const StorePage: React.FC = () => {
                       return (
                         <div
                           key={ord.id}
-                          onClick={() => setSelectedOrder(ord)}
+                          onClick={() => setSelectedOrderId(ord.id || null)}
                           style={{
                             display: 'flex',
                             flexDirection: 'column',
@@ -2221,7 +2241,7 @@ const StorePage: React.FC = () => {
 
       {/* ORDER DETAILS MODAL */}
       {selectedOrder && (() => {
-        const liveOrder = (selectedOrder.id && allOrders.find(o => o.id === selectedOrder.id)) || selectedOrder;
+        const liveOrder = selectedOrder;
         const orderCat = getOrderCategory(liveOrder);
         const isCancelled = liveOrder.status === 'cancelled' || orderCat === 'cancelled';
         const isClosed = orderCat === 'yopilgan' || isCancelled;
@@ -2239,7 +2259,7 @@ const StorePage: React.FC = () => {
                     Buyurtma ID #{liveOrder.id}
                   </h3>
                   <button
-                    onClick={() => setSelectedOrder(null)}
+                    onClick={() => setSelectedOrderId(null)}
                     style={{ background: '#f1f5f9', border: 'none', color: '#64748b', borderRadius: '50%', width: 28, height: 28, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 800 }}
                   >
                     ✕
@@ -2391,7 +2411,7 @@ const StorePage: React.FC = () => {
                                   await updateOrderReceipt(liveOrder.id!, 'read');
                                   toast.dismiss('confirmPay');
                                   toast.success("✅ To'lov tasdiqlandi va kuryerlarga yuborildi!");
-                                  setSelectedOrder(prev => prev ? { ...prev, status: 'pending', receiptStatus: 'read' } : null);
+                                  setAllOrders(prev => prev.map(o => o.id === liveOrder.id ? { ...o, status: 'pending', receiptStatus: 'read' } : o));
                                 } catch (err) {
                                   console.error(err);
                                   toast.dismiss('confirmPay');
@@ -2425,7 +2445,7 @@ const StorePage: React.FC = () => {
                                   await updateOrderReceipt(liveOrder.id!, 'read');
                                   toast.dismiss('rejectPay');
                                   toast.error("❌ To'lov rad etildi va buyurtma bekor qilindi!");
-                                  setSelectedOrder(prev => prev ? { ...prev, status: 'cancelled', receiptStatus: 'read' } : null);
+                                  setAllOrders(prev => prev.map(o => o.id === liveOrder.id ? { ...o, status: 'cancelled', receiptStatus: 'read' } : o));
                                 } catch (err) {
                                   console.error(err);
                                   toast.dismiss('rejectPay');
@@ -2588,7 +2608,7 @@ const StorePage: React.FC = () => {
                     onClick={() => {
                       if (!isAccepted || isReady) return;
                       if (liveOrder.paymentMethod === 'cash') {
-                        setCashConfirmModalOrder(liveOrder);
+                        setCashConfirmOrderId(liveOrder.id || null);
                       } else {
                         handleSetPrepStatus(liveOrder.id!, 'ready');
                       }
@@ -2728,7 +2748,7 @@ const StorePage: React.FC = () => {
                     </div>
 
                     <button
-                      onClick={() => setSelectedOrder(null)}
+                      onClick={() => setSelectedOrderId(null)}
                       style={{
                         background: '#f1f5f9',
                         color: '#475569',
@@ -2819,7 +2839,7 @@ const StorePage: React.FC = () => {
             justifyContent: 'center',
             padding: 16,
           }}
-          onClick={() => setCashConfirmModalOrder(null)}
+          onClick={() => setCashConfirmOrderId(null)}
         >
           <div
             style={{
@@ -2843,7 +2863,7 @@ const StorePage: React.FC = () => {
             }}>
               <button
                 type="button"
-                onClick={() => setCashConfirmModalOrder(null)}
+                onClick={() => setCashConfirmOrderId(null)}
                 style={{
                   position: 'absolute',
                   top: 12,
@@ -2920,7 +2940,7 @@ const StorePage: React.FC = () => {
                         type="button"
                         onClick={async () => {
                           const orderId = cashConfirmModalOrder.id!;
-                          setCashConfirmModalOrder(null);
+                          setCashConfirmOrderId(null);
                           await handleSetPrepStatus(orderId, 'ready');
                         }}
                         style={{
@@ -2945,7 +2965,7 @@ const StorePage: React.FC = () => {
 
                       <button
                         type="button"
-                        onClick={() => setCashConfirmModalOrder(null)}
+                        onClick={() => setCashConfirmOrderId(null)}
                         style={{
                           width: '100%',
                           padding: '10px 16px',

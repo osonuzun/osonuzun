@@ -1,12 +1,13 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   MapPin, LogOut, Package, CheckCircle, Clock, Navigation, Store as StoreIcon, Bike,
   Phone, MessageSquare, X, ExternalLink, Send, ChevronRight, AlertCircle, RefreshCw,
   Search, ShoppingBag, Info, User, BarChart2, Wallet, CheckCircle2, Image as ImageIcon, Loader2
 } from 'lucide-react';
+import { ensureAuth } from '../firebase/auth';
 import {
-  subscribeAllOrders, updateOrderStatus, getStores,
+  subscribeAllOrders, getOrderById, updateOrderStatus, getStores,
   subscribeToChats, subscribeToMessages, markChatRead, sendMessage,
   subscribeCourierUser, subscribeStores
 } from '../firebase/firestore';
@@ -210,7 +211,7 @@ const CourierPage: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState('');
 
   // Modals
-  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [selectedStore, setSelectedStore] = useState<StoreType | null>(null);
 
   // Chat state
@@ -257,8 +258,17 @@ const CourierPage: React.FC = () => {
     playOrderNotificationSound(30);
   };
 
-  const [newOrderAlert, setNewOrderAlert] = useState<Order | null>(null);
+  const [newOrderAlertId, setNewOrderAlertId] = useState<string | null>(null);
   const prevOrderIdsRef = useRef<Set<string> | null>(null);
+
+  const selectedOrder = useMemo(
+    () => (selectedOrderId ? allOrders.find(o => o.id === selectedOrderId) || null : null),
+    [allOrders, selectedOrderId]
+  );
+  const newOrderAlert = useMemo(
+    () => (newOrderAlertId ? allOrders.find(o => o.id === newOrderAlertId) || null : null),
+    [allOrders, newOrderAlertId]
+  );
 
   // Subscribe to Stores in real time
   useEffect(() => {
@@ -369,64 +379,63 @@ const CourierPage: React.FC = () => {
   // Subscribe to all orders in real-time with 30-second alert on new orders
   useEffect(() => {
     if (!session) return;
-    const unsub = subscribeAllOrders(rawOrders => {
-      // Exclude purged orders and card payment orders awaiting admin receipt approval
-      const orders = rawOrders.filter(o => o.status !== 'purged' && o.status !== 'awaiting_payment');
 
-      // Check if new orders arrived (after initial load)
-      if (prevOrderIdsRef.current !== null) {
-        const existing = prevOrderIdsRef.current;
-        const brandNew = orders.filter(o => o.id && !existing.has(o.id));
-        
-        // Find if there is a new pending or assigned order matching this courier's transport type
-        const courierTransport = (session.transportType as TransportType) || 'Moto';
-        const newCourierOrder = brandNew.find(o => {
-          if (o.courierId === session.id) return true;
-          if (o.status === 'pending') {
-            const orderStore = getStoreForOrder(o, storesRef.current);
-            return isCourierEligibleForStore(orderStore, courierTransport);
-          }
-          return false;
-        });
+    let active = true;
+    let unsub: (() => void) | undefined;
 
-        if (newCourierOrder) {
-          setNewOrderAlert(newCourierOrder);
-          play30SecOrderAlert();
+    (async () => {
+      await ensureAuth();
+      if (!active) return;
 
-          const orderNum = formatOrderId(newCourierOrder);
-          const storeLabel = newCourierOrder.storeName || "Do'kon";
-          const clientAddress = newCourierOrder.userLocation?.address || newCourierOrder.address || 'Manzil';
-          const priceStr = (Number(newCourierOrder.totalPrice) || 0).toLocaleString('ru-RU');
+      unsub = subscribeAllOrders(rawOrders => {
+        // Exclude purged orders and card payment orders awaiting admin receipt approval
+        const orders = rawOrders.filter(o => o.status !== 'purged' && o.status !== 'awaiting_payment');
 
-          sendOrderSystemNotification({
-            title: "🚴 Yangi buyurtma keldi!",
-            body: `Buyurtma #${orderNum} | ${storeLabel} ➔ ${clientAddress} (${priceStr} so'm)`,
-            orderId: newCourierOrder.id,
-            url: '/courier',
-            soundDuration: 30
+        // Check if new orders arrived (after initial load)
+        if (prevOrderIdsRef.current !== null) {
+          const existing = prevOrderIdsRef.current;
+          const brandNew = orders.filter(o => o.id && !existing.has(o.id));
+          
+          // Find if there is a new pending or assigned order matching this courier's transport type
+          const courierTransport = (session.transportType as TransportType) || 'Moto';
+          const newCourierOrder = brandNew.find(o => {
+            if (o.courierId === session.id) return true;
+            if (o.status === 'pending') {
+              const orderStore = getStoreForOrder(o, storesRef.current);
+              return isCourierEligibleForStore(orderStore, courierTransport);
+            }
+            return false;
           });
+
+          if (newCourierOrder && newCourierOrder.id) {
+            setNewOrderAlertId(newCourierOrder.id);
+            play30SecOrderAlert();
+
+            const orderNum = formatOrderId(newCourierOrder);
+            const storeLabel = newCourierOrder.storeName || "Do'kon";
+            const clientAddress = newCourierOrder.userLocation?.address || newCourierOrder.address || 'Manzil';
+            const priceStr = (Number(newCourierOrder.totalPrice) || 0).toLocaleString('ru-RU');
+
+            sendOrderSystemNotification({
+              title: "🚴 Yangi buyurtma keldi!",
+              body: `Buyurtma #${orderNum} | ${storeLabel} ➔ ${clientAddress} (${priceStr} so'm)`,
+              orderId: newCourierOrder.id,
+              url: '/courierpage',
+              soundDuration: 30
+            });
+          }
         }
-      }
 
-      prevOrderIdsRef.current = new Set(orders.map(o => o.id).filter((id): id is string => Boolean(id)));
-      setAllOrders(orders);
-    });
-    return () => unsub();
+        prevOrderIdsRef.current = new Set(orders.map(o => o.id).filter((id): id is string => Boolean(id)));
+        setAllOrders(orders);
+      });
+    })();
+
+    return () => {
+      active = false;
+      if (typeof unsub === 'function') unsub();
+    };
   }, [session]);
-
-  // Keep selectedOrder and newOrderAlert synced with allOrders in real-time
-  useEffect(() => {
-    if (selectedOrder) {
-      const updated = allOrders.find(o => o.id === selectedOrder.id);
-      if (updated) {
-        setSelectedOrder(updated);
-      }
-    }
-    if (newOrderAlert) {
-      const updatedAlert = allOrders.find(o => o.id === newOrderAlert.id);
-      setNewOrderAlert(updatedAlert || null);
-    }
-  }, [allOrders]);
 
   // Render map inside selected order modal (Leaflet based for 100% reliable rendering)
   useEffect(() => {
@@ -604,8 +613,15 @@ const CourierPage: React.FC = () => {
       });
       toast.success(`Buyurtma qabul qilindi! ~${estimatedTime} min 🚴`);
       
-      // Update selected order view
-      setSelectedOrder(prev => prev ? { ...prev, status: 'accepted', courierId: session.id, acceptedAt } : null);
+      setAllOrders(prev => prev.map(o => o.id === order.id ? {
+        ...o,
+        status: 'accepted',
+        courierId: session.id,
+        courierName: session.name || session.username,
+        estimatedTime,
+        paymentNote,
+        acceptedAt,
+      } : o));
     } catch {
       toast.error('Qabul qilishda xatolik');
     }
@@ -615,7 +631,7 @@ const CourierPage: React.FC = () => {
     try {
       await updateOrderStatus(orderId, 'accepted', { arrivedAtStore: true });
       toast.success("Do'konga kelganingiz belgilandi! 🏪");
-      setSelectedOrder(prev => prev ? { ...prev, arrivedAtStore: true } : null);
+      setAllOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: 'accepted', arrivedAtStore: true } : o));
     } catch {
       toast.error('Xatolik yuz berdi');
     }
@@ -625,7 +641,7 @@ const CourierPage: React.FC = () => {
     try {
       await updateOrderStatus(orderId, 'picked_up', { cashReceived: true });
       toast.success("Naqd pul olindi! 💵");
-      setSelectedOrder(prev => prev ? { ...prev, cashReceived: true } : null);
+      setAllOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: 'picked_up', cashReceived: true } : o));
     } catch {
       toast.error('Xatolik yuz berdi');
     }
@@ -635,7 +651,7 @@ const CourierPage: React.FC = () => {
     try {
       await updateOrderStatus(orderId, 'picked_up');
       toast.success('Mahsulot olindi! Delivery boshlandi 🚴');
-      setSelectedOrder(prev => prev ? { ...prev, status: 'picked_up' } : null);
+      setAllOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: 'picked_up' } : o));
     } catch {
       toast.error('Xatolik yuz berdi');
     }
@@ -646,7 +662,7 @@ const CourierPage: React.FC = () => {
       const deliveredAt = new Date();
       await updateOrderStatus(orderId, 'delivered', { deliveredAt });
       toast.success('Buyurtma muvaffaqiyatli yetkazildi! ✅');
-      setSelectedOrder(prev => prev ? { ...prev, status: 'delivered', deliveredAt } : null);
+      setAllOrders(prev => prev.map(o => o.id === orderId ? { ...o, status: 'delivered', deliveredAt } : o));
     } catch {
       toast.error('Xatolik yuz berdi');
     }
@@ -858,9 +874,16 @@ const CourierPage: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                const latestOrder = (newOrderAlert.id && allOrders.find(o => o.id === newOrderAlert.id)) || newOrderAlert;
-                setSelectedOrder(latestOrder);
-                setNewOrderAlert(null);
+                const targetId = newOrderAlert.id;
+                if (targetId) {
+                  setSelectedOrderId(targetId);
+                  getOrderById(targetId).then((fresh) => {
+                    if (fresh && fresh.id) {
+                      setAllOrders(prev => prev.map(o => o.id === fresh.id ? fresh : o));
+                    }
+                  }).catch(console.warn);
+                }
+                setNewOrderAlertId(null);
                 stopOrderAlert();
               }}
               style={{
@@ -880,7 +903,7 @@ const CourierPage: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                setNewOrderAlert(null);
+                setNewOrderAlertId(null);
                 stopOrderAlert();
               }}
               style={{
@@ -1105,7 +1128,7 @@ const CourierPage: React.FC = () => {
                   return (
                     <div
                       key={order.id}
-                      onClick={() => setSelectedOrder(order)}
+                      onClick={() => setSelectedOrderId(order.id || null)}
                       style={{
                         background: '#ffffff',
                         borderRadius: 12,
@@ -1417,7 +1440,7 @@ const CourierPage: React.FC = () => {
                     return (
                       <div
                         key={order.id}
-                        onClick={() => setSelectedOrder(order)}
+                        onClick={() => setSelectedOrderId(order.id || null)}
                         style={{
                           background: '#ffffff',
                           borderRadius: 14,
@@ -1506,7 +1529,7 @@ const CourierPage: React.FC = () => {
               </div>
 
               <button
-                onClick={() => setSelectedOrder(null)}
+                onClick={() => setSelectedOrderId(null)}
                 style={{ background: '#ffffff', border: '1px solid #cbd5e1', color: '#64748b', borderRadius: '50%', width: 28, height: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', flexShrink: 0 }}
               >
                 <X size={16} />
@@ -2217,7 +2240,7 @@ const CourierPage: React.FC = () => {
           type="button"
           onClick={() => {
             setMainTab('orders');
-            setSelectedOrder(null);
+            setSelectedOrderId(null);
             setSelectedStore(null);
             setShowChat(false);
             window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2244,7 +2267,7 @@ const CourierPage: React.FC = () => {
           type="button"
           onClick={() => {
             setMainTab('stores');
-            setSelectedOrder(null);
+            setSelectedOrderId(null);
             setSelectedStore(null);
             setShowChat(false);
             window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -2271,7 +2294,7 @@ const CourierPage: React.FC = () => {
           type="button"
           onClick={() => {
             setMainTab('reports');
-            setSelectedOrder(null);
+            setSelectedOrderId(null);
             setSelectedStore(null);
             setShowChat(false);
             window.scrollTo({ top: 0, behavior: 'smooth' });

@@ -117,6 +117,7 @@ function App() {
         <BrowserRouter>
           <Toaster
             position="top-center"
+            containerStyle={{ zIndex: 99999 }}
             toastOptions={{
               style: {
                 background: '#FFFFFF',

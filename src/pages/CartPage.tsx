@@ -74,20 +74,22 @@ const CartPage: React.FC = () => {
   useEffect(() => {
     if (!user) return;
     const unsub = getUserOrders(user.uid, (orders) => {
-      const active = orders.filter(o => o.status !== 'delivered' && o.status !== 'cancelled');
+      const active = orders.filter(
+        o => o.status !== 'delivered' && o.status !== 'cancelled' && o.status !== 'purged'
+      );
       setActiveOrdersCount(active.length);
     });
     return () => unsub();
   }, [user]);
 
-  // Restore saved location from localStorage or user profile (address starts empty as requested)
+  // Keep previously saved location only as initial map center; user must confirm pickup point for the order
   useEffect(() => {
     const savedLoc = localStorage.getItem('userSavedLocation');
     if (savedLoc) {
       try {
         const parsedLoc = JSON.parse(savedLoc);
         if (parsedLoc && typeof parsedLoc.lat === 'number' && typeof parsedLoc.lng === 'number') {
-          setLocation(parsedLoc);
+          savedFallbackLocationRef.current = parsedLoc;
         }
       } catch (e) {
         console.error(e);
@@ -105,8 +107,8 @@ const CartPage: React.FC = () => {
         if (parsed.phone) {
           setAccountPhone(parsed.phone);
         }
-        if (parsed.location && !location) {
-          setLocation(parsed.location);
+        if (parsed.location && !savedFallbackLocationRef.current) {
+          savedFallbackLocationRef.current = parsed.location;
         }
       } catch (e) {
         console.error(e);
@@ -117,7 +119,9 @@ const CartPage: React.FC = () => {
       const prof = allUsers.find(u => u.uid === user.uid || (user.email && u.email === user.email));
       if (prof) {
         if (prof.phone) setAccountPhone(prof.phone);
-        if (prof.location) setLocation(prev => prev || prof.location || null);
+        if (prof.location && !savedFallbackLocationRef.current) {
+          savedFallbackLocationRef.current = prof.location;
+        }
       }
     }).catch(err => console.error('Failed to load user profiles in cart:', err));
     // eslint-disable-next-deps
@@ -147,36 +151,36 @@ const CartPage: React.FC = () => {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const leafletMapRef = useRef<any>(null);
   const leafletMarkerRef = useRef<any>(null);
-  const leafletTileLayerRef = useRef<any>(null);
 
   const confirmMapRef = useRef<HTMLDivElement>(null);
   const confirmLeafletMapRef = useRef<any>(null);
 
-  // Map Provider & Boundary Validation State
-  const [mapProvider, setMapProvider] = useState<'google_hybrid' | 'google_streets' | 'yandex' | 'osm'>('google_hybrid');
+  // Map Modal & Boundary Validation State (Always Google Hybrid)
+  const [draftLocation, setDraftLocation] = useState<{ lat: number; lng: number } | null>(null);
+  const [isDraftOutOfZone, setIsDraftOutOfZone] = useState<boolean>(false);
   const [isOutOfZone, setIsOutOfZone] = useState<boolean>(false);
   const [serviceBoundary, setServiceBoundary] = useState<ServiceBoundaryConfig>(DEFAULT_SERVICE_BOUNDARY);
   const serviceBoundaryRef = useRef<ServiceBoundaryConfig>(DEFAULT_SERVICE_BOUNDARY);
   const boundaryPolygonLayerRef = useRef<any>(null);
   const userManuallySetLocationRef = useRef<boolean>(false);
+  const savedFallbackLocationRef = useRef<{ lat: number; lng: number } | null>(null);
 
-  const validateBoundary = (lat: number, lng: number, customBoundary?: ServiceBoundaryConfig): boolean => {
+  const checkPointInBoundary = (lat: number, lng: number, customBoundary?: ServiceBoundaryConfig): boolean => {
     const boundary = customBoundary || serviceBoundaryRef.current;
-    
-    // If boundary check is disabled in admin settings, allow all locations
     if (boundary && boundary.enabled === false) {
-      setIsOutOfZone(false);
       return true;
     }
-
-    let isInside = true;
     if (boundary && boundary.polygon && boundary.polygon.length >= 3) {
-      isInside = isPointInPolygon({ lat, lng }, boundary.polygon);
+      return isPointInPolygon({ lat, lng }, boundary.polygon);
     }
+    return true;
+  };
 
+  const validateBoundary = (lat: number, lng: number, customBoundary?: ServiceBoundaryConfig, showToast = true): boolean => {
+    const isInside = checkPointInBoundary(lat, lng, customBoundary);
     const out = !isInside;
     setIsOutOfZone(out);
-    if (out) {
+    if (out && showToast) {
       toast.error("🚫 Belgilangan nuqta xizmat ko'rsatish chegarasidan tashqarida! Iltimos, xaritadagi ko'k chegara maydoni ichidagi manzilni tanlang.", { id: 'out-of-zone-toast', duration: 4000 });
     }
     return !out;
@@ -193,7 +197,7 @@ const CartPage: React.FC = () => {
         : (boundary?.polygon && boundary.polygon.length >= 3 ? getPolygonCenter(boundary.polygon) : (DEFAULT_SERVICE_BOUNDARY.center || { lat: 38.3075, lng: 67.9250 }));
       const zoneZoom = boundary?.zoom || 13;
 
-      // Update polygon on interactive map if already initialized
+      // Update polygon on interactive map if modal is open
       const map = leafletMapRef.current;
       const L = window.L;
       if (map && L && boundary) {
@@ -215,20 +219,11 @@ const CartPage: React.FC = () => {
         }
       }
 
-      // If user hasn't manually set a custom location pin, always align with Admin's zone center
-      if (!userManuallySetLocationRef.current) {
-        setLocation({ lat: zoneCenter.lat, lng: zoneCenter.lng });
-        if (leafletMarkerRef.current) {
-          leafletMarkerRef.current.setLatLng([zoneCenter.lat, zoneCenter.lng]);
-        }
-        if (map) {
-          map.setView([zoneCenter.lat, zoneCenter.lng], zoneZoom);
-        }
-        validateBoundary(zoneCenter.lat, zoneCenter.lng, boundary);
-      } else {
+      // Only revalidate if user has already selected a location for this order
+      if (userManuallySetLocationRef.current) {
         setLocation((prevLoc) => {
           if (prevLoc) {
-            validateBoundary(prevLoc.lat, prevLoc.lng, boundary);
+            validateBoundary(prevLoc.lat, prevLoc.lng, boundary, false);
           }
           return prevLoc;
         });
@@ -240,29 +235,7 @@ const CartPage: React.FC = () => {
     };
   }, []);
 
-  // Tile layer configs for map providers
-  const tileProviders: Record<string, { url: string; maxZoom: number; attr: string }> = {
-    google_hybrid: {
-      url: 'https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}',
-      maxZoom: 20,
-      attr: '© Google Maps (Sputnik + Gibrid)'
-    },
-    google_streets: {
-      url: 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}',
-      maxZoom: 20,
-      attr: '© Google Maps'
-    },
-    yandex: {
-      url: 'https://core-renderer-tiles.maps.yandex.net/tiles?l=map&x={x}&y={y}&z={z}&scale=1&lang=ru_RU',
-      maxZoom: 19,
-      attr: '© Yandex Maps'
-    },
-    osm: {
-      url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-      maxZoom: 19,
-      attr: '© OpenStreetMap'
-    }
-  };
+  const GOOGLE_HYBRID_TILE_URL = 'https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}';
 
   // Load Admin Settings & Stores with real-time sync
   useEffect(() => {
@@ -359,35 +332,50 @@ const CartPage: React.FC = () => {
     };
   }, [user]);
 
-  // Load Leaflet dynamically for Map display
+  const ensureLeafletLoaded = async () => {
+    if (window.L) return window.L;
+    if (!document.getElementById('leaflet-css')) {
+      const link = document.createElement('link');
+      link.id = 'leaflet-css';
+      link.rel = 'stylesheet';
+      link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+      document.head.appendChild(link);
+    }
+    await new Promise<void>((resolve, reject) => {
+      if (window.L) {
+        resolve();
+        return;
+      }
+      const existing = document.getElementById('leaflet-js') as HTMLScriptElement | null;
+      if (existing) {
+        existing.addEventListener('load', () => resolve(), { once: true });
+        existing.addEventListener('error', (e) => reject(e), { once: true });
+        return;
+      }
+      const script = document.createElement('script');
+      script.id = 'leaflet-js';
+      script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+      script.onload = () => resolve();
+      script.onerror = reject;
+      document.head.appendChild(script);
+    });
+    return window.L;
+  };
+
+  const getZoneCenter = () => {
+    const boundary = serviceBoundaryRef.current;
+    return boundary?.center && typeof boundary.center.lat === 'number'
+      ? boundary.center
+      : (boundary?.polygon && boundary.polygon.length >= 3
+        ? getPolygonCenter(boundary.polygon)
+        : (DEFAULT_SERVICE_BOUNDARY.center || { lat: 38.3075, lng: 67.9250 }));
+  };
+
+  // Load Leaflet dynamically for Map Modal (always Google Hybrid)
   const initLeafletMap = async (customLat?: number, customLng?: number) => {
     if (!mapContainerRef.current) return;
 
-    if (!window.L) {
-      // Load Leaflet CSS
-      if (!document.getElementById('leaflet-css')) {
-        const link = document.createElement('link');
-        link.id = 'leaflet-css';
-        link.rel = 'stylesheet';
-        link.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
-        document.head.appendChild(link);
-      }
-      // Load Leaflet JS
-      await new Promise<void>((resolve, reject) => {
-        if (document.getElementById('leaflet-js')) {
-          resolve();
-          return;
-        }
-        const script = document.createElement('script');
-        script.id = 'leaflet-js';
-        script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
-        script.onload = () => resolve();
-        script.onerror = reject;
-        document.head.appendChild(script);
-      });
-    }
-
-    const L = window.L;
+    const L = await ensureLeafletLoaded();
     if (!L || !mapContainerRef.current) return;
 
     if (leafletMapRef.current) {
@@ -396,23 +384,18 @@ const CartPage: React.FC = () => {
     }
 
     const boundary = serviceBoundaryRef.current;
-    const zoneCenter = boundary?.center && typeof boundary.center.lat === 'number'
-      ? boundary.center
-      : (boundary?.polygon && boundary.polygon.length >= 3 ? getPolygonCenter(boundary.polygon) : (DEFAULT_SERVICE_BOUNDARY.center || { lat: 38.3075, lng: 67.9250 }));
-    const zoneZoom = boundary?.zoom || 13;
+    const zoneCenter = getZoneCenter();
+    const zoneZoom = boundary?.zoom || 14;
 
-    // Center map view on Admin's service zone center
-    const targetLat = customLat !== undefined ? customLat : (userManuallySetLocationRef.current && location ? location.lat : zoneCenter.lat);
-    const targetLng = customLng !== undefined ? customLng : (userManuallySetLocationRef.current && location ? location.lng : zoneCenter.lng);
+    const targetLat = customLat !== undefined ? customLat : (location?.lat ?? zoneCenter.lat);
+    const targetLng = customLng !== undefined ? customLng : (location?.lng ?? zoneCenter.lng);
 
     const map = L.map(mapContainerRef.current).setView([targetLat, targetLng], zoneZoom);
-    
-    const activeProvider = tileProviders[mapProvider] || tileProviders.google_hybrid;
-    const tileLayer = L.tileLayer(activeProvider.url, {
-      maxZoom: activeProvider.maxZoom,
-      attribution: activeProvider.attr
+
+    L.tileLayer(GOOGLE_HYBRID_TILE_URL, {
+      maxZoom: 20,
+      attribution: '© Google Maps (Gibrid)'
     }).addTo(map);
-    leafletTileLayerRef.current = tileLayer;
 
     // Render Service Boundary Polygon if defined and enabled
     if (boundary && boundary.enabled !== false && boundary.polygon && boundary.polygon.length >= 3) {
@@ -429,41 +412,28 @@ const CartPage: React.FC = () => {
 
     const marker = L.marker([targetLat, targetLng], { draggable: true }).addTo(map);
 
-    const handleLatLngChange = (newLat: number, newLng: number) => {
-      userManuallySetLocationRef.current = true;
-      setLocation({ lat: newLat, lng: newLng });
-      validateBoundary(newLat, newLng);
-      // Only set address if user address field is EMPTY.
-      // If user typed an address, DO NOT overwrite or delete it!
-      setAddress(prev => {
-        if (!prev || !prev.trim()) {
-          fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${newLat}&lon=${newLng}`)
-            .then(res => res.json())
-            .then(data => {
-              const addrText = data?.display_name || data?.address?.road || '';
-              if (addrText) {
-                setAddress(current => current.trim() ? current : addrText);
-              }
-            })
-            .catch(() => {});
-        }
-        return prev;
-      });
+    const handleDraftLatLngChange = (newLat: number, newLng: number) => {
+      setDraftLocation({ lat: newLat, lng: newLng });
+      const inside = checkPointInBoundary(newLat, newLng);
+      setIsDraftOutOfZone(!inside);
+      if (!inside) {
+        toast.error("🚫 Belgilangan nuqta xizmat ko'rsatish chegarasidan tashqarida! Iltimos, ko'k chegara ichidan tanlang.", { id: 'out-of-zone-toast', duration: 3500 });
+      }
     };
 
     marker.on('dragend', () => {
       const pos = marker.getLatLng();
-      handleLatLngChange(pos.lat, pos.lng);
+      handleDraftLatLngChange(pos.lat, pos.lng);
     });
 
     map.on('click', (e: any) => {
       const { lat: clickLat, lng: clickLng } = e.latlng;
       marker.setLatLng([clickLat, clickLng]);
-      handleLatLngChange(clickLat, clickLng);
+      handleDraftLatLngChange(clickLat, clickLng);
     });
 
-    // Validate initial point boundary
-    validateBoundary(targetLat, targetLng);
+    setDraftLocation({ lat: targetLat, lng: targetLng });
+    setIsDraftOutOfZone(!checkPointInBoundary(targetLat, targetLng));
 
     leafletMapRef.current = map;
     leafletMarkerRef.current = marker;
@@ -473,65 +443,47 @@ const CartPage: React.FC = () => {
         leafletMapRef.current.invalidateSize();
         leafletMapRef.current.setView([targetLat, targetLng], zoneZoom);
       }
-    }, 200);
+    }, 180);
   };
 
-  const handleCenterOnZone = () => {
-    const boundary = serviceBoundaryRef.current;
-    const zoneCenter = boundary?.center && typeof boundary.center.lat === 'number'
-      ? boundary.center
-      : (boundary?.polygon && boundary.polygon.length >= 3 ? getPolygonCenter(boundary.polygon) : (DEFAULT_SERVICE_BOUNDARY.center || { lat: 38.3075, lng: 67.9250 }));
-    const zoneZoom = boundary?.zoom || 13;
-
-    if (leafletMapRef.current) {
-      leafletMapRef.current.setView([zoneCenter.lat, zoneCenter.lng], zoneZoom, { animate: true });
-      if (leafletMarkerRef.current) {
-        leafletMarkerRef.current.setLatLng([zoneCenter.lat, zoneCenter.lng]);
-      }
-      setLocation({ lat: zoneCenter.lat, lng: zoneCenter.lng });
-      validateBoundary(zoneCenter.lat, zoneCenter.lng);
-      toast.success("Xarita xizmat zonasi markaziga o'tkazildi! 🎯", { id: 'center-zone' });
-    }
-  };
-
-  const changeMapProvider = (providerKey: 'google_hybrid' | 'google_streets' | 'yandex' | 'osm') => {
-    setMapProvider(providerKey);
-    const map = leafletMapRef.current;
-    const L = window.L;
-    if (!map || !L) return;
-
-    if (leafletTileLayerRef.current) {
-      map.removeLayer(leafletTileLayerRef.current);
-    }
-
-    const p = tileProviders[providerKey] || tileProviders.google_hybrid;
-    const newTileLayer = L.tileLayer(p.url, {
-      maxZoom: p.maxZoom,
-      attribution: p.attr
-    }).addTo(map);
-
-    leafletTileLayerRef.current = newTileLayer;
-  };
-
-  // Auto initialize map on page mount/cart load
+  // Initialize or destroy interactive map strictly when Map Modal opens/closes
   useEffect(() => {
-    if (items.length > 0) {
-      const timer = setTimeout(() => {
-        const boundary = serviceBoundaryRef.current;
-        const zoneCenter = boundary?.center && typeof boundary.center.lat === 'number'
-          ? boundary.center
-          : (boundary?.polygon && boundary.polygon.length >= 3 ? getPolygonCenter(boundary.polygon) : (DEFAULT_SERVICE_BOUNDARY.center || { lat: 38.3075, lng: 67.9250 }));
-        const initialLat = userManuallySetLocationRef.current && location ? location.lat : zoneCenter.lat;
-        const initialLng = userManuallySetLocationRef.current && location ? location.lng : zoneCenter.lng;
-        if (!userManuallySetLocationRef.current) {
-          setLocation({ lat: initialLat, lng: initialLng });
-        }
-        initLeafletMap(initialLat, initialLng);
-      }, 250);
-      return () => clearTimeout(timer);
+    if (!showMap) {
+      if (leafletMapRef.current) {
+        leafletMapRef.current.remove();
+        leafletMapRef.current = null;
+        leafletMarkerRef.current = null;
+        boundaryPolygonLayerRef.current = null;
+      }
+      return;
     }
+
+    const timer = setTimeout(() => {
+      const fallbackCenter = getZoneCenter();
+      const targetLat = draftLocation?.lat ?? location?.lat ?? fallbackCenter.lat;
+      const targetLng = draftLocation?.lng ?? location?.lng ?? fallbackCenter.lng;
+      initLeafletMap(targetLat, targetLng);
+    }, 80);
+
+    return () => {
+      clearTimeout(timer);
+      if (leafletMapRef.current) {
+        leafletMapRef.current.remove();
+        leafletMapRef.current = null;
+        leafletMarkerRef.current = null;
+        boundaryPolygonLayerRef.current = null;
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items.length]);
+  }, [showMap]);
+
+  const openMapModal = () => {
+    const fallbackCenter = getZoneCenter();
+    const initial = location || savedFallbackLocationRef.current || fallbackCenter;
+    setDraftLocation({ lat: initial.lat, lng: initial.lng });
+    setIsDraftOutOfZone(!checkPointInBoundary(initial.lat, initial.lng));
+    setShowMap(true);
+  };
 
   // Read-only Gibrid map display in confirmation modal
   useEffect(() => {
@@ -543,10 +495,11 @@ const CartPage: React.FC = () => {
       return;
     }
 
-    const timer = setTimeout(() => {
+    let cancelled = false;
+    const timer = setTimeout(async () => {
       if (!confirmMapRef.current) return;
-      const L = window.L;
-      if (!L) return;
+      const L = await ensureLeafletLoaded().catch(() => null);
+      if (!L || cancelled || !confirmMapRef.current) return;
 
       if (confirmLeafletMapRef.current) {
         confirmLeafletMapRef.current.remove();
@@ -565,7 +518,7 @@ const CartPage: React.FC = () => {
         dragging: true,
       }).setView([lat, lng], 16);
 
-      L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {
+      L.tileLayer(GOOGLE_HYBRID_TILE_URL, {
         maxZoom: 20,
         attribution: '© Google Maps (Gibrid)'
       }).addTo(confirmMap);
@@ -589,6 +542,7 @@ const CartPage: React.FC = () => {
     }, 150);
 
     return () => {
+      cancelled = true;
       clearTimeout(timer);
       if (confirmLeafletMapRef.current) {
         confirmLeafletMapRef.current.remove();
@@ -607,34 +561,19 @@ const CartPage: React.FC = () => {
     const onSuccess = (pos: GeolocationPosition) => {
       const lat = pos.coords.latitude;
       const lng = pos.coords.longitude;
-      setLocation({ lat, lng });
-      validateBoundary(lat, lng);
+      setDraftLocation({ lat, lng });
+      const inside = checkPointInBoundary(lat, lng);
+      setIsDraftOutOfZone(!inside);
+      if (!inside) {
+        toast.error("🚫 GPS aniqlagan nuqta xizmat ko'rsatish chegarasidan tashqarida! Xaritadan ko'k chegara ichidagi joyni tanlang.", { id: 'out-of-zone-toast', duration: 4000 });
+      }
 
       if (leafletMapRef.current && leafletMarkerRef.current) {
         leafletMarkerRef.current.setLatLng([lat, lng]);
         leafletMapRef.current.setView([lat, lng], 16);
-      } else {
+      } else if (showMap) {
         initLeafletMap(lat, lng);
       }
-
-      setAddress(prev => {
-        if (!prev || !prev.trim()) {
-          fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`)
-            .then(res => res.json())
-            .then(data => {
-              const addrText = data?.display_name || data?.address?.road || '';
-              if (addrText) {
-                setAddress(curr => curr.trim() ? curr : addrText);
-              } else {
-                setAddress(curr => curr.trim() ? curr : `${lat.toFixed(5)}, ${lng.toFixed(5)}`);
-              }
-            })
-            .catch(() => {
-              setAddress(curr => curr.trim() ? curr : `${lat.toFixed(5)}, ${lng.toFixed(5)}`);
-            });
-        }
-        return prev;
-      });
 
       setLocating(false);
       toast.success('Mijoz turgan nuqta GPS orqali aniqlandi! 📍');
@@ -660,28 +599,39 @@ const CartPage: React.FC = () => {
     });
   };
 
-  const handleSaveLocation = async () => {
-    if (!address.trim()) {
-      toast.error("Iltimos, avval manzil matnini kiriting!");
+  const handleSaveMapPoint = async () => {
+    const selectedLoc = draftLocation || location || getZoneCenter();
+    const isInside = validateBoundary(selectedLoc.lat, selectedLoc.lng, undefined, true);
+    setIsDraftOutOfZone(!isInside);
+    if (!isInside) {
       return;
     }
-    const currentLoc = location || { lat: 41.2995, lng: 69.2401 };
 
-    localStorage.setItem('userSavedAddress', address.trim());
-    localStorage.setItem('userSavedLocation', JSON.stringify(currentLoc));
+    userManuallySetLocationRef.current = true;
+    setLocation(selectedLoc);
+    localStorage.setItem('userSavedLocation', JSON.stringify(selectedLoc));
 
-    if (user?.uid) {
-      try {
-        await updateUserProfile(user.uid, {
-          address: address.trim(),
-          location: currentLoc
-        } as any);
-      } catch (err) {
-        console.error('Failed to update user profile location:', err);
-      }
+    // Only fill address from reverse geocoding if user hasn't typed an address yet
+    if (!address.trim()) {
+      fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${selectedLoc.lat}&lon=${selectedLoc.lng}`)
+        .then(res => res.json())
+        .then(data => {
+          const addrText = data?.display_name || data?.address?.road || '';
+          if (addrText) {
+            setAddress(curr => curr.trim() ? curr : addrText);
+          }
+        })
+        .catch(() => {});
     }
 
-    toast.success('Qabul qilish manzili muvaffaqiyatli saqlandi! 📍');
+    if (user?.uid) {
+      updateUserProfile(user.uid, {
+        location: selectedLoc
+      } as any).catch(err => console.error('Failed to update user profile location:', err));
+    }
+
+    setShowMap(false);
+    toast.success('Qabul qilish nuqtasi saqlandi! 📍');
   };
 
   // Form validation before opening confirm modal
@@ -690,8 +640,13 @@ const CartPage: React.FC = () => {
       toast.error("Savatingiz bo'sh");
       return;
     }
-    if (!userName.trim()) {
+    const trimmedName = userName.trim();
+    if (!trimmedName) {
       toast.error('Ismingizni kiriting');
+      return;
+    }
+    if (trimmedName.length < 3) {
+      toast.error("Ismingiz kamida 3 ta belgidan iborat bo'lishi kerak");
       return;
     }
 
@@ -701,19 +656,31 @@ const CartPage: React.FC = () => {
       return;
     }
 
+    // Tel 2 ixtiyoriy: faqat kiritila boshlangan bo'lsa to'liq va takrorlanmasligini tekshiramiz
     const cleanP2 = phone2.replace(/\D/g, '');
-    if (cleanP2.length < 12) {
-      toast.error("2-telefon raqamingizni (zaxira raqam) to'liq kiriting (+998 ...)");
+    const hasTypedPhone2 = cleanP2.length > 3;
+    if (hasTypedPhone2 && cleanP2.length < 12) {
+      toast.error("2-telefon raqamingizni to'liq kiriting yoki bo'sh qoldiring (+998 ...)");
       return;
     }
 
-    if (cleanP1 === cleanP2) {
-      toast.error("1-telefon va 2-telefon raqamlari bir xil bo'lmasligi kerak. Iltimos, boshqa zaxira raqam kiriting.");
+    if (hasTypedPhone2 && cleanP1 === cleanP2) {
+      toast.error("1-telefon va 2-telefon raqamlari bir xil bo'lmasligi kerak.");
       return;
     }
 
-    if (!address.trim()) {
+    const trimmedAddress = address.trim();
+    if (!trimmedAddress) {
       toast.error('Manzilingizni kiriting');
+      return;
+    }
+    if (trimmedAddress.length < 3) {
+      toast.error("Manzil kamida 3 ta belgidan iborat bo'lishi kerak");
+      return;
+    }
+
+    if (!location) {
+      toast.error("Iltimos, qabul qilish nuqtasini tanlang!");
       return;
     }
 
@@ -773,6 +740,10 @@ const CartPage: React.FC = () => {
   };
 
   const finalizeOrder = async () => {
+    if (!location) {
+      toast.error("Iltimos, qabul qilish nuqtasini tanlang!");
+      return;
+    }
     if (isOutOfZone) {
       toast.error("🚫 Tanlangan manzil servis hududidan tashqarida! Buyurtma berish mumkin emas.");
       return;
@@ -901,12 +872,15 @@ const CartPage: React.FC = () => {
       const courierCommissionAmount = Math.round((effectiveDeliveryFee * effectiveCourierCommissionPercent) / 100);
       const courierNetSum = Math.max(0, effectiveDeliveryFee - courierCommissionAmount);
 
+      const cleanP2ForSave = phone2.replace(/\D/g, '');
+      const validPhone2 = cleanP2ForSave.length >= 12 ? phone2 : '';
+
       const orderData: any = {
         id: customOrderId,
         userId: user?.uid || 'guest',
         userName,
         userPhone: phone,
-        userPhone2: phone2,
+        userPhone2: validPhone2,
         accountPhone: accountPhone,
         storeId: orderStoreId,
         storeName: finalStoreName,
@@ -1411,15 +1385,26 @@ const CartPage: React.FC = () => {
                       type="text"
                       className="form-input"
                       placeholder="Ismingizni kiriting"
+                      minLength={3}
                       value={userName}
                       onChange={e => {
                         const lettersOnly = e.target.value.replace(/[^a-zA-Zа-яА-ЯЎўҚқҒғҲҳ\sʻʼ'`-]/g, '');
                         setUserName(lettersOnly);
                       }}
-                      style={{ fontSize: 13, height: 42, paddingLeft: 36 }}
+                      style={{
+                        fontSize: 13,
+                        height: 42,
+                        paddingLeft: 36,
+                        borderColor: userName.trim().length > 0 && userName.trim().length < 3 ? '#ef4444' : undefined
+                      }}
                     />
                     <User size={16} color="var(--text-muted)" style={{ position: 'absolute', left: 12, top: 13 }} />
                   </div>
+                  {userName.trim().length > 0 && userName.trim().length < 3 && (
+                    <div style={{ fontSize: 11, color: '#ef4444', marginTop: 4, fontWeight: 600 }}>
+                      Kamida 3 ta belgi kiriting
+                    </div>
+                  )}
                 </div>
 
                 {/* Tel 1 (asosiy raqam) */}
@@ -1440,10 +1425,10 @@ const CartPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Tel 2 (asosiy raqam ishlamay qolsa) */}
+                {/* Tel 2 (ixtiyoriy) */}
                 <div className="form-group">
                   <label className="form-label" style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)' }}>
-                    Tel 2 (asosiy raqam ishlamay qolsa) <span style={{ color: 'var(--primary)' }}>*</span>
+                    Tel 2 (ixtiyoriy — asosiy raqam ishlamay qolsa)
                   </label>
                   <div style={{ position: 'relative' }}>
                     <input
@@ -1468,12 +1453,23 @@ const CartPage: React.FC = () => {
                       type="text"
                       className="form-input"
                       placeholder="Ko'cha, uy raqami, xonadon..."
+                      minLength={3}
                       value={address}
                       onChange={e => setAddress(e.target.value)}
-                      style={{ fontSize: 13, height: 42, paddingLeft: 36 }}
+                      style={{
+                        fontSize: 13,
+                        height: 42,
+                        paddingLeft: 36,
+                        borderColor: address.trim().length > 0 && address.trim().length < 3 ? '#ef4444' : undefined
+                      }}
                     />
                     <MapPin size={16} color="var(--text-muted)" style={{ position: 'absolute', left: 12, top: 13 }} />
                   </div>
+                  {address.trim().length > 0 && address.trim().length < 3 && (
+                    <div style={{ fontSize: 11, color: '#ef4444', marginTop: 4, fontWeight: 600 }}>
+                      Kamida 3 ta belgi kiriting
+                    </div>
+                  )}
                 </div>
 
                 {/* Izoh / Komentariya */}
@@ -1485,7 +1481,7 @@ const CartPage: React.FC = () => {
                     <input
                       type="text"
                       className="form-input"
-                      placeholder="Masalan: Domofon kodi, eshik rangi yoki boshqa eslatmalar..."
+                      placeholder="Masalan: Mo'ljal, eshik rangi yoki boshqa eslatmalar..."
                       value={comment}
                       onChange={e => setComment(e.target.value)}
                       style={{ fontSize: 13, height: 42, paddingLeft: 36 }}
@@ -1494,199 +1490,74 @@ const CartPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Xarita va Qabul qilish nuqtasi bo'limi (Eng pastda joylashgan) */}
-                <div className="form-group" style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 4 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <label className="form-label" style={{ fontSize: 12, fontWeight: 700, color: 'var(--text-secondary)', margin: 0 }}>
-                        📍 Xaritadagi qabul qilish nuqtasi:
-                      </label>
-                      {serviceBoundary?.name && (
-                        <span style={{ fontSize: 11, background: 'rgba(14, 165, 233, 0.12)', color: '#0284c7', padding: '2px 8px', borderRadius: 6, fontWeight: 700 }}>
-                          🏙️ {serviceBoundary.name}
-                        </span>
-                      )}
-                    </div>
-                    
-                    {/* GPS button & Center on Zone button */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <div style={{
-                        fontSize: 11,
-                        fontWeight: 700,
-                        color: isOutOfZone ? '#ef4444' : 'var(--primary)',
-                        background: isOutOfZone ? 'rgba(239, 68, 68, 0.12)' : 'rgba(14, 165, 233, 0.1)',
-                        padding: '4px 8px',
-                        borderRadius: 6
-                      }}>
-                        Lat: {(location?.lat || serviceBoundary?.center?.lat || 41.2995).toFixed(5)}, Lng: {(location?.lng || serviceBoundary?.center?.lng || 69.2401).toFixed(5)}
-                      </div>
-
-                      <button
-                        type="button"
-                        className="btn btn-outline"
-                        onClick={handleCenterOnZone}
-                        style={{
-                          height: 28,
-                          padding: '0 8px',
-                          fontSize: 11,
-                          fontWeight: 700,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: 4,
-                          borderRadius: 6,
-                          borderColor: '#0284c7',
-                          color: '#0284c7'
-                        }}
-                        title="Admin belgilagan xizmat zonasi markaziga qaytish"
-                      >
-                        🎯 Zona markazi
-                      </button>
-
-                      <button
-                        type="button"
-                        className="btn btn-outline"
-                        onClick={handleGetLocation}
-                        disabled={locating}
-                        style={{
-                          height: 28,
-                          padding: '0 8px',
-                          fontSize: 11,
-                          fontWeight: 700,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: 4,
-                          borderRadius: 6,
-                          borderColor: 'var(--primary)',
-                          color: 'var(--primary)'
-                        }}
-                        title="GPS orqali hozirgi turgan joyingizni aniqlash"
-                      >
-                        <Navigation size={12} />
-                        {locating ? 'Qidirilmoqda...' : 'GPS nuqta'}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Xarita turlari / provayder tugmalari */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', gap: 4 }}>
-                    <button
-                      type="button"
-                      onClick={() => changeMapProvider('google_hybrid')}
-                      style={{
-                        padding: '6px 4px',
-                        borderRadius: 8,
-                        fontSize: 11,
-                        fontWeight: 700,
-                        border: mapProvider === 'google_hybrid' ? '2px solid var(--primary)' : '1px solid var(--border-subtle)',
-                        background: mapProvider === 'google_hybrid' ? 'rgba(14, 165, 233, 0.15)' : 'var(--bg-card)',
-                        color: mapProvider === 'google_hybrid' ? 'var(--primary)' : 'var(--text-secondary)',
-                        cursor: 'pointer',
-                        textAlign: 'center'
-                      }}
-                    >
-                      🛰️ Gibrid
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => changeMapProvider('google_streets')}
-                      style={{
-                        padding: '6px 4px',
-                        borderRadius: 8,
-                        fontSize: 11,
-                        fontWeight: 700,
-                        border: mapProvider === 'google_streets' ? '2px solid var(--primary)' : '1px solid var(--border-subtle)',
-                        background: mapProvider === 'google_streets' ? 'rgba(14, 165, 233, 0.15)' : 'var(--bg-card)',
-                        color: mapProvider === 'google_streets' ? 'var(--primary)' : 'var(--text-secondary)',
-                        cursor: 'pointer',
-                        textAlign: 'center'
-                      }}
-                    >
-                      🗺️ Google
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => changeMapProvider('yandex')}
-                      style={{
-                        padding: '6px 4px',
-                        borderRadius: 8,
-                        fontSize: 11,
-                        fontWeight: 700,
-                        border: mapProvider === 'yandex' ? '2px solid var(--primary)' : '1px solid var(--border-subtle)',
-                        background: mapProvider === 'yandex' ? 'rgba(14, 165, 233, 0.15)' : 'var(--bg-card)',
-                        color: mapProvider === 'yandex' ? 'var(--primary)' : 'var(--text-secondary)',
-                        cursor: 'pointer',
-                        textAlign: 'center'
-                      }}
-                    >
-                      🟡 Yandex
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => changeMapProvider('osm')}
-                      style={{
-                        padding: '6px 4px',
-                        borderRadius: 8,
-                        fontSize: 11,
-                        fontWeight: 700,
-                        border: mapProvider === 'osm' ? '2px solid var(--primary)' : '1px solid var(--border-subtle)',
-                        background: mapProvider === 'osm' ? 'rgba(14, 165, 233, 0.15)' : 'var(--bg-card)',
-                        color: mapProvider === 'osm' ? 'var(--primary)' : 'var(--text-secondary)',
-                        cursor: 'pointer',
-                        textAlign: 'center'
-                      }}
-                    >
-                      🌐 OSM
-                    </button>
-                  </div>
-
-                  <div
-                    ref={mapContainerRef}
+                {/* Izoh blokidan keyin: Qabul qilish nuqtasini tanlash tugmasi (Majburiy) */}
+                <div className="form-group" style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+                  <button
+                    type="button"
+                    onClick={openMapModal}
+                    className="btn btn-outline"
                     style={{
                       width: '100%',
-                      aspectRatio: '1 / 1',
-                      minHeight: 320,
-                      maxHeight: 540,
-                      borderRadius: 14,
-                      overflow: 'hidden',
-                      border: isOutOfZone ? '2px solid #ef4444' : '1px solid var(--border-subtle)',
-                      boxShadow: '0 2px 8px rgba(0,0,0,0.04)',
-                      zIndex: 1
-                    }}
-                  />
-
-                  {/* Chegaradan tashqarida bo'lsa ogohlantirish */}
-                  {isOutOfZone && (
-                    <div style={{
-                      background: 'rgba(239, 68, 68, 0.12)',
-                      border: '1.5px solid #ef4444',
+                      height: 46,
                       borderRadius: 12,
-                      padding: '10px 14px',
-                      color: '#ef4444',
-                      fontSize: 12,
+                      border: isOutOfZone ? '1.5px solid #ef4444' : (location ? '1.5px solid #16a34a' : '1.5px solid var(--primary)'),
+                      background: isOutOfZone ? 'rgba(239, 68, 68, 0.08)' : (location ? 'rgba(34, 197, 94, 0.08)' : 'rgba(14, 165, 233, 0.08)'),
+                      color: isOutOfZone ? '#ef4444' : (location ? '#16a34a' : 'var(--primary)'),
+                      fontSize: 14,
                       fontWeight: 800,
                       display: 'flex',
                       alignItems: 'center',
-                      gap: 10,
-                      lineHeight: '1.4'
+                      justifyContent: 'center',
+                      gap: 8,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    <MapPin size={18} />
+                    <span>
+                      {location ? 'Qabul qilish nuqtasi tanlandi' : 'Qabul qilish nuqtasini tanlash *'}
+                    </span>
+                  </button>
+
+                  {location ? (
+                    <div style={{
+                      fontSize: 12,
+                      fontWeight: 600,
+                      color: isOutOfZone ? '#ef4444' : 'var(--text-secondary)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      padding: '0 4px'
                     }}>
-                      <span style={{ fontSize: 20 }}>🚫</span>
-                      <div>
-                        <div>Tanlangan nuqta xizmat ko'rsatish chegarasidan tashqarida!</div>
-                        <div style={{ fontSize: 11, fontWeight: 600, color: '#fca5a5', marginTop: 2 }}>
-                          Iltimos, xaritada ko'k chegara chizig'i ichidagi maydondan manzil tanlang. Ushbu chegara tashqarisiga yetkazib berish xizmati mavjud emas.
-                        </div>
-                      </div>
+                      <span>
+                        ✅ {location.lat.toFixed(5)}, {location.lng.toFixed(5)}
+                      </span>
+                      {serviceBoundary?.name && (
+                        <span style={{ fontSize: 11, color: '#0284c7', fontWeight: 700 }}>
+                          {serviceBoundary.name}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)', padding: '0 4px', fontWeight: 600 }}>
+                      * Buyurtma berish uchun xaritadan nuqta tanlash majburiy
                     </div>
                   )}
 
-                  <p style={{ fontSize: 11, color: 'var(--text-muted)', margin: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span>ℹ️ Ko'k chiziq bilan belgilangan maydon ichida nuqtangizni belgilang. Koordinatalar avtomatik saqlanadi.</span>
-                  </p>
+                  {isOutOfZone && (
+                    <div style={{
+                      background: 'rgba(239, 68, 68, 0.12)',
+                      border: '1px solid #ef4444',
+                      borderRadius: 10,
+                      padding: '8px 12px',
+                      color: '#ef4444',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      lineHeight: 1.4
+                    }}>
+                      🚫 Tanlangan nuqta xizmat ko'rsatish chegarasidan tashqarida! Xarita oynasidan ko'k chegara ichidagi joyni tanlang.
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1753,6 +1624,188 @@ const CartPage: React.FC = () => {
         )}
       </div>
 
+      {/* QABUL QILISH NUQTASINI TANLASH KATTA XARITA OYNASI (GIBRID) */}
+      {showMap && (
+        <div style={{
+          position: 'fixed',
+          inset: 0,
+          background: 'rgba(0,0,0,0.7)',
+          backdropFilter: 'blur(4px)',
+          WebkitBackdropFilter: 'blur(4px)',
+          zIndex: 9999,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: 12
+        }}>
+          <div style={{
+            width: '100%',
+            maxWidth: 460,
+            height: '88vh',
+            maxHeight: 760,
+            background: 'var(--bg-card)',
+            borderRadius: 20,
+            overflow: 'hidden',
+            boxShadow: '0 16px 48px rgba(0,0,0,0.35)',
+            display: 'flex',
+            flexDirection: 'column',
+            border: '1px solid var(--border-subtle)'
+          }}>
+            {/* Yuqori qism: "Qabul qilish joyini tanlang!" + "Men turgan nuqta(GPS)" + yopish */}
+            <div style={{
+              padding: '12px 14px',
+              borderBottom: '1px solid var(--border-subtle)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              background: 'var(--bg-card)',
+              flexShrink: 0
+            }}>
+              <h3 style={{
+                margin: 0,
+                fontSize: 15,
+                fontWeight: 800,
+                color: 'var(--text-primary)',
+                lineHeight: 1.25
+              }}>
+                Qabul qilish joyini tanlang!
+              </h3>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  onClick={handleGetLocation}
+                  disabled={locating}
+                  className="btn btn-outline"
+                  style={{
+                    height: 34,
+                    padding: '0 10px',
+                    borderRadius: 10,
+                    borderColor: 'var(--primary)',
+                    color: 'var(--primary)',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    whiteSpace: 'nowrap',
+                    cursor: locating ? 'wait' : 'pointer'
+                  }}
+                >
+                  <Navigation size={14} />
+                  <span>{locating ? 'Aniqlanmoqda...' : 'Men turgan nuqta(GPS)'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowMap(false)}
+                  aria-label="Yopish"
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 10,
+                    border: '1px solid var(--border-subtle)',
+                    background: 'var(--bg-elevated)',
+                    color: 'var(--text-secondary)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer'
+                  }}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+
+            {/* Katta Gibrid Xarita maydoni */}
+            <div style={{ position: 'relative', flex: 1, minHeight: 300, width: '100%' }}>
+              <div
+                ref={mapContainerRef}
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  zIndex: 1
+                }}
+              />
+
+              {isDraftOutOfZone && (
+                <div style={{
+                  position: 'absolute',
+                  bottom: 10,
+                  left: 10,
+                  right: 10,
+                  zIndex: 500,
+                  background: 'rgba(239, 68, 68, 0.94)',
+                  color: '#ffffff',
+                  borderRadius: 10,
+                  padding: '8px 12px',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  textAlign: 'center',
+                  boxShadow: '0 4px 12px rgba(0,0,0,0.25)'
+                }}>
+                  🚫 Tanlangan nuqta xizmat ko'rsatish chegarasidan tashqarida! Ko'k chegara ichidan tanlang.
+                </div>
+              )}
+            </div>
+
+            {/* Xarita oynasining tagi: Koordinatalar + Saqlash tugmasi */}
+            <div style={{
+              padding: '12px 14px',
+              borderTop: '1px solid var(--border-subtle)',
+              background: 'var(--bg-card)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              flexShrink: 0
+            }}>
+              <div style={{
+                fontSize: 12,
+                fontWeight: 700,
+                color: isDraftOutOfZone ? '#ef4444' : 'var(--text-primary)',
+                background: isDraftOutOfZone ? 'rgba(239, 68, 68, 0.1)' : 'var(--bg-elevated)',
+                border: '1px solid var(--border-subtle)',
+                padding: '8px 10px',
+                borderRadius: 10,
+                fontFamily: 'monospace',
+                flex: 1,
+                minWidth: 0,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap'
+              }}>
+                {(draftLocation?.lat ?? location?.lat ?? getZoneCenter().lat).toFixed(5)}, {(draftLocation?.lng ?? location?.lng ?? getZoneCenter().lng).toFixed(5)}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSaveMapPoint}
+                className="btn btn-primary"
+                style={{
+                  height: 40,
+                  padding: '0 20px',
+                  borderRadius: 10,
+                  fontSize: 14,
+                  fontWeight: 800,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  flexShrink: 0,
+                  cursor: 'pointer'
+                }}
+              >
+                <Check size={17} />
+                <span>Saqlash</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* BUYURTMANI TASDIQLASH MODAL OYNASI (HA / YO'Q) */}
       {showConfirmModal && (
         <div style={{
@@ -1813,15 +1866,20 @@ const CartPage: React.FC = () => {
               gap: 10,
               border: '1px solid var(--border-subtle)'
             }}>
-              <div><strong>Qabul qiluvchi:</strong> {userName} ({phone}{phone2 && phone2 !== '+998 ' ? `, ${phone2}` : ''})</div>
-              <div><strong>Qabul qilish manzili:</strong> {address}</div>
-              {comment && <div><strong>Izoh:</strong> {comment}</div>}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ fontWeight: 800, color: 'var(--text-secondary)', fontSize: 11.5, letterSpacing: 0.4 }}>
+                  QABUL QILUVCHI:
+                </div>
+                <div><strong>Ismi:</strong> {userName}</div>
+                <div><strong>Tel:</strong> {phone}{phone2 && phone2.replace(/\D/g, '').length >= 12 ? `, ${phone2}` : ''}</div>
+                <div><strong>Manzil:</strong> {address}</div>
+                {comment && <div><strong>Izoh:</strong> {comment}</div>}
+              </div>
 
-              {/* Tanlangan qabul qilish nuqtasi (Gibrid xarita, faqat zoom, nuqta tanlash o'chirilgan) */}
+              {/* Tanlangan qabul qilish nuqtasi */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 2 }}>
-                <div style={{ fontWeight: 700, color: 'var(--text-secondary)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span>📍 Qabul qilish nuqtasi (Gibrid xarita):</span>
-                  <span style={{ fontSize: 11, color: 'var(--primary)', fontWeight: 600 }}>🔍 Zoom mavjud</span>
+                <div style={{ fontWeight: 700, color: 'var(--text-secondary)' }}>
+                  📍 Qabul qilish nuqtasi:
                 </div>
                 <div
                   ref={confirmMapRef}
@@ -1984,13 +2042,6 @@ const CartPage: React.FC = () => {
               </div>
             )}
 
-            {/* Selection Prompt when nothing is selected */}
-            {!paymentMethod && effectiveAllowCash && effectiveAllowCard && !isCashLimitExceeded && (
-              <div style={{ background: 'rgba(59, 130, 246, 0.1)', border: '1px solid rgba(59, 130, 246, 0.25)', color: '#3b82f6', padding: '8px 12px', borderRadius: 10, fontSize: 12.5, marginBottom: 14, textAlign: 'center', fontWeight: 600 }}>
-                👉 Naqd pul yoki karta usulini tanlang
-              </div>
-            )}
-
             <div style={{ display: 'grid', gridTemplateColumns: (effectiveAllowCash && effectiveAllowCard) ? '1fr 1fr' : '1fr', gap: 10, marginBottom: 16 }}>
               {effectiveAllowCash && (
                 <button
@@ -2034,7 +2085,7 @@ const CartPage: React.FC = () => {
                   }}
                   onClick={() => setPaymentMethod('card')}
                 >
-                  💳 Karta (Click/Payme)
+                  💳 Karta orqali
                 </button>
               )}
             </div>

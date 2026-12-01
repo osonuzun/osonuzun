@@ -1252,6 +1252,20 @@ export const getOrders = async (): Promise<Order[]> => {
   })) as Order[];
 };
 
+export const getOrderById = async (orderId: string): Promise<Order | null> => {
+  if (!orderId) return null;
+  const snap = await getDoc(doc(db, 'orders', orderId));
+  if (!snap.exists()) return null;
+  const data = snap.data();
+  return {
+    id: snap.id,
+    ...data,
+    createdAt: toSafeDate(data.createdAt) || new Date(),
+    acceptedAt: toSafeDate(data.acceptedAt),
+    deliveredAt: toSafeDate(data.deliveredAt),
+  } as Order;
+};
+
 // Helper function to get exact calendar window start date:
 // days = 1 -> bugungi kun 00:00:00.000 (tungi 00:00 dan boshlab)
 // days = 7 -> bugun + oldingi 6 kun (jami 7 kalendar kuni) boshlanishi 00:00:00.000
