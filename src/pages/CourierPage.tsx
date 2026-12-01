@@ -101,11 +101,16 @@ const StorePanoramaCarousel: React.FC<{ store: StoreType }> = ({ store }) => {
         overflow: 'hidden',
         border: '1px solid #cbd5e1',
         boxShadow: '0 4px 12px rgba(0, 0, 0, 0.08)',
-        background: '#0f172a'
+        background: '#e2e8f0'
       }}>
         <img
           src={images[currentIndex]}
           alt={`${store.name} panorama ${currentIndex + 1}`}
+          onError={(e) => {
+            const img = e.currentTarget as HTMLImageElement;
+            const fallback = 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=600&auto=format&fit=crop&q=80';
+            if (img.src !== fallback) img.src = fallback;
+          }}
           style={{
             width: '100%',
             height: '100%',

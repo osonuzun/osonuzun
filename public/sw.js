@@ -1,13 +1,12 @@
 // Service Worker for OsonUzun PWA
 // Caching static assets, offline fallback & Push notifications
 
-const CACHE_NAME = 'osonuzun-pwa-v2';
+const CACHE_NAME = 'osonuzun-pwa-v3';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
   '/manifest.json',
-  '/pwa-icon.svg',
-  '/public/_redirects'
+  '/pwa-icon.svg'
 ];
 
 self.addEventListener('install', (event) => {
@@ -77,7 +76,7 @@ self.addEventListener('fetch', (event) => {
             });
           }
           return networkResponse;
-        }).catch(() => cachedResponse);
+        }).catch(() => cachedResponse || Response.error());
       })
     );
     return;
@@ -85,7 +84,7 @@ self.addEventListener('fetch', (event) => {
 
   // Default fetch
   event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
+    fetch(event.request).catch(async () => (await caches.match(event.request)) || Response.error())
   );
 });
 

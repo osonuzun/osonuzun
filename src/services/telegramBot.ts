@@ -1,14 +1,9 @@
 /**
- * Telegram Bot Service
- * Sends concise, privacy-safe notifications to Store & Courier Telegram Groups
- * on new orders and status updates.
+ * Telegram Bot Client Service
+ * Proxies all Telegram Bot API calls through authenticated server-side /api/telegram/* routes
+ * so the bot token is never exposed in the browser bundle.
  */
-
-export const TELEGRAM_CONFIG = {
-  BOT_TOKEN: '8741973651:AAH0sj9sQRhMxLjvgci8KxAbWwDtik-J6AI',
-  CHAT_ID: '-1003995967445',
-  BOT_USERNAME: 'OUpostbot',
-};
+import { ensureAuth } from '../firebase/auth';
 
 export interface TelegramOrderPayload {
   orderId: string;
@@ -23,9 +18,37 @@ export interface TelegramSendResult {
   chatId?: string | number;
 }
 
+export interface TelegramBotStatusResult {
+  configured: boolean;
+  botOk: boolean;
+  botUsername?: string | null;
+  chatOk: boolean;
+  chatTitle?: string | null;
+  chatType?: string | null;
+  memberStatus?: string | null;
+  canDeleteMessages: boolean;
+  error?: string;
+}
+
+async function getAuthHeaders(): Promise<Record<string, string> | null> {
+  try {
+    const user = await ensureAuth();
+    if (!user) return null;
+    const idToken = await user.getIdToken();
+    if (!idToken) return null;
+    return {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    };
+  } catch (error) {
+    console.warn('Failed to acquire auth token for Telegram proxy:', error);
+    return null;
+  }
+}
+
 /**
- * Sends a concise new order alert to the Telegram group.
- * Strictly adheres to the privacy requirements:
+ * Sends a concise new order alert to the Telegram group via server proxy.
+ * Strictly adheres to privacy requirements:
  * Order ID, Store Name, Total Amount, Payment Method (No private customer info).
  */
 export async function sendTelegramNewOrderAlert({
@@ -35,48 +58,32 @@ export async function sendTelegramNewOrderAlert({
   paymentMethod,
 }: TelegramOrderPayload): Promise<TelegramSendResult> {
   try {
-    const formattedAmount = (totalAmount || 0).toLocaleString('uz-UZ') + " so'm";
-    const paymentText = paymentMethod === 'cash' ? '💵 Naqd pul' : '💳 Karta orqali';
+    const headers = await getAuthHeaders();
+    if (!headers) {
+      return { success: false };
+    }
 
-    const cleanId = String(orderId || '').trim();
-    const last4 = cleanId.length >= 4 ? cleanId.slice(-4) : cleanId;
-    const formattedOrderId = `#...${last4}`;
-
-    const cleanStoreName = (storeName && storeName.trim() && storeName !== "Noma'lum do'kon") ? storeName.trim() : "Do'kon";
-
-    const message = 
-`📦 <b>Yangi buyurtma!</b>
-
-🆔 <b>Buyurtma ID:</b> ${formattedOrderId}
-🏪 <b>Do'kon:</b> ${cleanStoreName}
-💰 <b>Jami summa:</b> ${formattedAmount}
-💳 <b>To'lov turi:</b> ${paymentText}`;
-
-    const url = `https://api.telegram.org/bot${TELEGRAM_CONFIG.BOT_TOKEN}/sendMessage`;
-
-    const response = await fetch(url, {
+    const response = await fetch('/api/telegram/send-order', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify({
-        chat_id: TELEGRAM_CONFIG.CHAT_ID,
-        text: message,
-        parse_mode: 'HTML',
+        orderId,
+        storeName,
+        totalAmount,
+        paymentMethod,
       }),
     });
 
     const data = await response.json().catch(() => null);
-
-    if (!response.ok || !data?.ok) {
-      console.warn('Telegram send error:', data);
+    if (!response.ok || !data?.success) {
+      console.warn('Telegram proxy send error:', data?.error || response.status);
       return { success: false };
     }
 
     return {
       success: true,
-      messageId: data.result?.message_id,
-      chatId: data.result?.chat?.id || TELEGRAM_CONFIG.CHAT_ID,
+      messageId: data.messageId,
+      chatId: data.chatId,
     };
   } catch (error) {
     console.warn('Failed to send Telegram notification:', error);
@@ -86,7 +93,7 @@ export async function sendTelegramNewOrderAlert({
 
 /**
  * Deletes a previously sent Telegram order alert message from the group
- * once the order is accepted by both the Courier and the Store.
+ * via server proxy once accepted by both Courier and Store or closed/cancelled.
  */
 export async function deleteTelegramOrderAlert(
   chatId?: string | number,
@@ -94,23 +101,23 @@ export async function deleteTelegramOrderAlert(
 ): Promise<boolean> {
   if (!messageId) return false;
   try {
-    const targetChatId = chatId || TELEGRAM_CONFIG.CHAT_ID;
-    const url = `https://api.telegram.org/bot${TELEGRAM_CONFIG.BOT_TOKEN}/deleteMessage`;
+    const headers = await getAuthHeaders();
+    if (!headers) {
+      return false;
+    }
 
-    const response = await fetch(url, {
+    const response = await fetch('/api/telegram/delete-order', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers,
       body: JSON.stringify({
-        chat_id: targetChatId,
-        message_id: Number(messageId),
+        chatId,
+        messageId: Number(messageId),
       }),
     });
 
     const data = await response.json().catch(() => null);
-    if (!response.ok || !data?.ok) {
-      console.warn('Telegram deleteMessage error:', data);
+    if (!response.ok || !data?.success) {
+      console.warn('Telegram proxy delete error:', data?.error || response.status);
       return false;
     }
 
@@ -121,3 +128,22 @@ export async function deleteTelegramOrderAlert(
   }
 }
 
+/**
+ * Checks live Telegram bot & group status via the server-side proxy.
+ */
+export async function getTelegramBotStatus(): Promise<TelegramBotStatusResult | null> {
+  try {
+    const headers = await getAuthHeaders();
+    if (!headers) return null;
+
+    const response = await fetch('/api/telegram/status', {
+      method: 'GET',
+      headers,
+    });
+    const data = await response.json().catch(() => null);
+    return data as TelegramBotStatusResult | null;
+  } catch (error) {
+    console.warn('Failed to fetch Telegram bot status:', error);
+    return null;
+  }
+}

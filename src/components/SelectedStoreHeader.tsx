@@ -8,13 +8,23 @@ export interface SelectedStoreHeaderProps {
   onBack: () => void;
 }
 
+const DEFAULT_HEADER_IMAGE = 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=1200&auto=format&fit=crop&q=80';
+
 export const SelectedStoreHeader: React.FC<SelectedStoreHeaderProps> = ({ store, onBack }) => {
-  const images = (store.images && store.images.length > 0)
-    ? store.images
-    : ['https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=1200&auto=format&fit=crop&q=80'];
+  const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
+  const images = React.useMemo(() => {
+    const raw = (store.images || []).filter((u) => typeof u === 'string' && u.trim().length > 0 && !failedUrls[u]);
+    return raw.length > 0 ? raw : [DEFAULT_HEADER_IMAGE];
+  }, [store.images, failedUrls]);
 
   const [currentImgIndex, setCurrentImgIndex] = useState(0);
   const [showFullStoreImg, setShowFullStoreImg] = useState(false);
+
+  useEffect(() => {
+    if (currentImgIndex >= images.length) {
+      setCurrentImgIndex(0);
+    }
+  }, [images.length, currentImgIndex]);
 
   useEffect(() => {
     if (images.length <= 1) return;
@@ -43,9 +53,14 @@ export const SelectedStoreHeader: React.FC<SelectedStoreHeaderProps> = ({ store,
       {/* 5-second Panorama Rotating Images */}
       {images.map((imgUrl, idx) => (
         <img
-          key={imgUrl + idx}
+          key={`${store.id || store.name}-hdr-${idx}`}
           src={imgUrl}
           alt={store.name}
+          onError={() => {
+            if (imgUrl !== DEFAULT_HEADER_IMAGE) {
+              setFailedUrls((prev) => (prev[imgUrl] ? prev : { ...prev, [imgUrl]: true }));
+            }
+          }}
           style={{
             position: 'absolute',
             inset: 0,

@@ -13,6 +13,7 @@ import {
   where,
   setDoc,
   getDoc,
+  getDocFromServer,
   increment,
   writeBatch,
   limit,
@@ -21,13 +22,13 @@ import {
   QueryDocumentSnapshot,
   DocumentData
 } from 'firebase/firestore';
-import { db } from './config';
+import { db, auth } from './config';
 import { ensureAuth } from './auth';
 import { Product, CourierUser, Order, Store, CartItem, Message, Chat, Category, AdminSettings, SubAdmin, UserProfile, BannerItem, ServiceBoundaryConfig, LatLngPoint } from '../types';
 import { generateCustomOrderId } from '../utils/orderUtils';
 import { formatUzPhone } from '../utils/validators';
 import { UZBEKISTAN_CITY_PRESETS } from '../utils/geoUtils';
-import { sendTelegramNewOrderAlert, deleteTelegramOrderAlert, TELEGRAM_CONFIG } from '../services/telegramBot';
+import { sendTelegramNewOrderAlert, deleteTelegramOrderAlert } from '../services/telegramBot';
 
 export type { UserProfile };
 
@@ -1179,9 +1180,11 @@ export const createOrder = async (order: Omit<Order, 'createdAt'> & { id?: strin
         try {
           await updateDoc(docRef, {
             telegramMessageId: tgRes.messageId,
-            telegramChatId: tgRes.chatId ? String(tgRes.chatId) : TELEGRAM_CONFIG.CHAT_ID,
+            ...(tgRes.chatId ? { telegramChatId: String(tgRes.chatId) } : {}),
             telegramDeleted: false,
           });
+          // Re-check immediately in case the order was already accepted or cancelled while sending
+          await checkAndDeleteTelegramOrderPost(customId);
         } catch (e) {
           console.warn('Failed to save telegramMessageId to order:', e);
         }
@@ -1195,8 +1198,9 @@ export const createOrder = async (order: Omit<Order, 'createdAt'> & { id?: strin
 };
 
 /**
- * Checks if an order is accepted by BOTH the Courier and the Store.
- * If both accepted, deletes the new order post from the Telegram group.
+ * Checks if an order is accepted by BOTH the Courier and the Store,
+ * or if the order has been cancelled, purged, or delivered.
+ * If so, deletes the new order post from the Telegram group.
  */
 export const checkAndDeleteTelegramOrderPost = async (
   orderId: string,
@@ -1214,11 +1218,14 @@ export const checkAndDeleteTelegramOrderPost = async (
       return false;
     }
 
-    // Condition: Courier has accepted AND Store has accepted
+    // Condition 1: Courier has accepted AND Store has accepted
     const isCourierAccepted = Boolean(merged.courierId) && (merged.status === 'accepted' || merged.status === 'picked_up' || merged.status === 'delivered');
     const isStoreAccepted = merged.preparationStatus === 'preparing' || merged.preparationStatus === 'ready';
 
-    if (isCourierAccepted && isStoreAccepted) {
+    // Condition 2: Order is closed (cancelled, purged, or delivered)
+    const isOrderClosed = merged.status === 'cancelled' || merged.status === 'purged' || merged.status === 'delivered';
+
+    if ((isCourierAccepted && isStoreAccepted) || isOrderClosed) {
       const deleted = await deleteTelegramOrderAlert(merged.telegramChatId, merged.telegramMessageId);
       if (deleted) {
         await updateDoc(docRef, {
@@ -1963,37 +1970,81 @@ export const DEFAULT_SERVICE_BOUNDARY: ServiceBoundaryConfig = {
   notes: 'Do\'konlar va kuryerlar xizmat ko\'rsatadigan chegara maydoni'
 };
 
-export const getServiceBoundary = async (): Promise<ServiceBoundaryConfig> => {
-  try {
-    const docRef = doc(db, 'settings', 'service_boundary');
-    const docSnap = await getDoc(docRef);
-    if (docSnap.exists()) {
-      const data = docSnap.data();
-      const rawPolygon = Array.isArray(data.polygon) ? data.polygon : [];
-      const cleanPolygon: LatLngPoint[] = rawPolygon
-        .filter((p: any) => p && typeof p.lat === 'number' && typeof p.lng === 'number')
-        .map((p: any) => ({ lat: Number(p.lat), lng: Number(p.lng) }));
+export interface ServiceBoundaryLoadResult {
+  config: ServiceBoundaryConfig;
+  exists: boolean;
+  fromServer: boolean;
+  error?: string;
+}
 
+const parseServiceBoundaryDoc = (id: string, data: Record<string, any>): ServiceBoundaryConfig => {
+  const rawPolygon = Array.isArray(data.polygon) ? data.polygon : [];
+  const cleanPolygon: LatLngPoint[] = rawPolygon
+    .filter((p: any) => p && typeof p.lat === 'number' && typeof p.lng === 'number')
+    .map((p: any) => ({ lat: Number(p.lat), lng: Number(p.lng) }));
+
+  return {
+    id,
+    name: data.name || DEFAULT_SERVICE_BOUNDARY.name,
+    city: data.city || DEFAULT_SERVICE_BOUNDARY.city,
+    enabled: data.enabled !== undefined ? Boolean(data.enabled) : true,
+    polygon: cleanPolygon.length >= 3 ? cleanPolygon : DEFAULT_SERVICE_BOUNDARY.polygon,
+    center: data.center && typeof data.center.lat === 'number'
+      ? { lat: Number(data.center.lat), lng: Number(data.center.lng) }
+      : DEFAULT_SERVICE_BOUNDARY.center,
+    zoom: data.zoom ? Number(data.zoom) : DEFAULT_SERVICE_BOUNDARY.zoom,
+    updatedAt: toSafeDate(data.updatedAt),
+    updatedBy: data.updatedBy || 'Admin',
+    notes: data.notes || ''
+  };
+};
+
+export const getServiceBoundaryDetailed = async (): Promise<ServiceBoundaryLoadResult> => {
+  const docRef = doc(db, 'settings', 'service_boundary');
+  try {
+    let docSnap;
+    let fromServer = true;
+    try {
+      docSnap = await getDocFromServer(docRef);
+    } catch {
+      fromServer = false;
+      docSnap = await getDoc(docRef);
+    }
+
+    if (docSnap.exists()) {
       return {
-        id: docSnap.id,
-        name: data.name || DEFAULT_SERVICE_BOUNDARY.name,
-        city: data.city || DEFAULT_SERVICE_BOUNDARY.city,
-        enabled: data.enabled !== undefined ? Boolean(data.enabled) : true,
-        polygon: cleanPolygon.length >= 3 ? cleanPolygon : DEFAULT_SERVICE_BOUNDARY.polygon,
-        center: data.center && typeof data.center.lat === 'number' ? { lat: Number(data.center.lat), lng: Number(data.center.lng) } : DEFAULT_SERVICE_BOUNDARY.center,
-        zoom: data.zoom ? Number(data.zoom) : DEFAULT_SERVICE_BOUNDARY.zoom,
-        updatedAt: toSafeDate(data.updatedAt),
-        updatedBy: data.updatedBy || 'Admin',
-        notes: data.notes || ''
+        config: parseServiceBoundaryDoc(docSnap.id, docSnap.data()),
+        exists: true,
+        fromServer
       };
     }
-  } catch (err) {
+
+    return {
+      config: DEFAULT_SERVICE_BOUNDARY,
+      exists: false,
+      fromServer
+    };
+  } catch (err: any) {
     console.warn("Could not fetch service boundary from Firestore, using default preset:", err);
+    return {
+      config: DEFAULT_SERVICE_BOUNDARY,
+      exists: false,
+      fromServer: false,
+      error: err?.message || 'Firestore read error'
+    };
   }
-  return DEFAULT_SERVICE_BOUNDARY;
+};
+
+export const getServiceBoundary = async (): Promise<ServiceBoundaryConfig> => {
+  const res = await getServiceBoundaryDetailed();
+  return res.config;
 };
 
 export const updateServiceBoundary = async (boundary: Partial<ServiceBoundaryConfig>): Promise<void> => {
+  await ensureAuth();
+  if (!auth.currentUser) {
+    throw new Error("Saqlash uchun Firebase tizimiga avtorizatsiya talab qilinadi");
+  }
   const docRef = doc(db, 'settings', 'service_boundary');
   const cleanData = cleanForUpdate({
     ...boundary,
@@ -2004,32 +2055,30 @@ export const updateServiceBoundary = async (boundary: Partial<ServiceBoundaryCon
 
 export const subscribeServiceBoundary = (callback: (config: ServiceBoundaryConfig) => void): (() => void) => {
   const docRef = doc(db, 'settings', 'service_boundary');
-  return onSnapshot(docRef, (docSnap) => {
-    if (docSnap.exists()) {
-      const data = docSnap.data();
-      const rawPolygon = Array.isArray(data.polygon) ? data.polygon : [];
-      const cleanPolygon: LatLngPoint[] = rawPolygon
-        .filter((p: any) => p && typeof p.lat === 'number' && typeof p.lng === 'number')
-        .map((p: any) => ({ lat: Number(p.lat), lng: Number(p.lng) }));
+  let hasReceivedValidSnapshot = false;
+  let lastValidConfig: ServiceBoundaryConfig | null = null;
 
-      callback({
-        id: docSnap.id,
-        name: data.name || DEFAULT_SERVICE_BOUNDARY.name,
-        city: data.city || DEFAULT_SERVICE_BOUNDARY.city,
-        enabled: data.enabled !== undefined ? Boolean(data.enabled) : true,
-        polygon: cleanPolygon.length >= 3 ? cleanPolygon : DEFAULT_SERVICE_BOUNDARY.polygon,
-        center: data.center && typeof data.center.lat === 'number' ? { lat: Number(data.center.lat), lng: Number(data.center.lng) } : DEFAULT_SERVICE_BOUNDARY.center,
-        zoom: data.zoom ? Number(data.zoom) : DEFAULT_SERVICE_BOUNDARY.zoom,
-        updatedAt: toSafeDate(data.updatedAt),
-        updatedBy: data.updatedBy || 'Admin',
-        notes: data.notes || ''
-      });
-    } else {
+  return onSnapshot(docRef, (docSnap) => {
+    const fromCache = docSnap.metadata?.fromCache;
+    if (docSnap.exists()) {
+      const parsed = parseServiceBoundaryDoc(docSnap.id, docSnap.data());
+      hasReceivedValidSnapshot = true;
+      lastValidConfig = parsed;
+      callback(parsed);
+    } else if (!fromCache || !hasReceivedValidSnapshot) {
+      if (!fromCache) {
+        hasReceivedValidSnapshot = false;
+        lastValidConfig = null;
+      }
       callback(DEFAULT_SERVICE_BOUNDARY);
     }
   }, (err) => {
     console.warn("Service boundary snapshot warning:", err);
-    callback(DEFAULT_SERVICE_BOUNDARY);
+    if (hasReceivedValidSnapshot && lastValidConfig) {
+      callback(lastValidConfig);
+    } else {
+      callback(DEFAULT_SERVICE_BOUNDARY);
+    }
   });
 };
 
@@ -2205,6 +2254,7 @@ let isSeedingBanners = false;
 
 export const seedDefaultBannersIfEmpty = async (force: boolean = false): Promise<void> => {
   if (isSeedingBanners) return;
+  if (!auth.currentUser) return;
   const isChecked = localStorage.getItem('banners_init_checked');
   if (isChecked && !force) return;
 
@@ -2414,14 +2464,16 @@ export const subscribeProducts = (callback: (products: Product[]) => void) => {
 };
 
 export const incrementBannerViews = async (id: string): Promise<void> => {
-  if (!id) return;
+  if (!id || !auth.currentUser) return;
   try {
     const docRef = doc(db, 'banners', id);
     await updateDoc(docRef, {
       viewsCount: increment(1)
     });
-  } catch (err) {
-    console.error("Error incrementing banner views:", err);
+  } catch (err: any) {
+    if (err?.code !== 'permission-denied') {
+      console.error("Error incrementing banner views:", err);
+    }
   }
 };
 

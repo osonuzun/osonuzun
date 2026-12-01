@@ -8,18 +8,26 @@ interface BannerRowProps {
   icon: React.ReactNode;
   items: BannerItem[];
   autoSlideInterval?: number;
+  showHeader?: boolean;
   onBannerClick: (item: BannerItem) => void;
 }
 
-const BannerRow: React.FC<BannerRowProps> = ({ title, icon, items, autoSlideInterval = 4000, onBannerClick }) => {
+const BannerRow: React.FC<BannerRowProps> = ({ title, icon, items, autoSlideInterval = 4000, showHeader = false, onBannerClick }) => {
   const [virtualIndex, setVirtualIndex] = useState(0);
   const [enableTransition, setEnableTransition] = useState(true);
   const [isPaused, setIsPaused] = useState(false);
 
-  // Swipe / Drag gesture state
-  const [touchStartX, setTouchStartX] = useState<number | null>(null);
-  const [touchEndX, setTouchEndX] = useState<number | null>(null);
+  // Live Swipe / Drag gesture state
+  const [dragOffsetPx, setDragOffsetPx] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
+  const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
+
+  const dragStartXRef = useRef<number | null>(null);
+  const dragStartYRef = useRef<number | null>(null);
+  const dragOffsetRef = useRef(0);
+  const isHorizontalSwipeRef = useRef<boolean | null>(null);
+  const didDragRef = useRef(false);
+  const lastTouchTimeRef = useRef(0);
 
   const N = items.length;
   const isStatic = N < 4; // Static if 3 or fewer items (<= 3)
@@ -40,13 +48,13 @@ const BannerRow: React.FC<BannerRowProps> = ({ title, icon, items, autoSlideInte
   const handleNext = () => {
     if (isStatic || N <= 0) return;
     setEnableTransition(true);
-    setVirtualIndex((prev) => prev + 1);
+    setVirtualIndex((prev) => Math.min(prev + 1, N * 3 - 3));
   };
 
   const handlePrev = () => {
     if (isStatic || N <= 0) return;
     setEnableTransition(true);
-    setVirtualIndex((prev) => prev - 1);
+    setVirtualIndex((prev) => Math.max(prev - 1, 0));
   };
 
   // Handle transition end for seamless infinite loop reset (only when N >= 4)
@@ -54,80 +62,138 @@ const BannerRow: React.FC<BannerRowProps> = ({ title, icon, items, autoSlideInte
     if (isStatic || N <= 0) return;
     if (virtualIndex >= N * 2) {
       setEnableTransition(false);
-      setVirtualIndex((prev) => prev - N);
+      setVirtualIndex((prev) => (prev % N) + N);
     } else if (virtualIndex < N) {
       setEnableTransition(false);
-      setVirtualIndex((prev) => prev + N);
+      setVirtualIndex((prev) => (((prev % N) + N) % N) + N);
     }
   };
 
-  // Auto-slide timer: ONLY active if N >= 4 and not paused
+  // Auto-slide timer: ONLY active if N >= 4 and not paused or dragging
   useEffect(() => {
-    if (isStatic || isPaused || N < 4) return;
+    if (isStatic || isPaused || isDragging || N < 4) return;
     const interval = setInterval(() => {
       handleNext();
     }, autoSlideInterval);
     return () => clearInterval(interval);
-  }, [isPaused, N, autoSlideInterval, virtualIndex, isStatic]);
+  }, [isPaused, isDragging, N, autoSlideInterval, virtualIndex, isStatic]);
 
-  // Touch gesture handlers
+  const finishDrag = () => {
+    const offset = dragOffsetRef.current;
+    dragStartXRef.current = null;
+    dragStartYRef.current = null;
+    isHorizontalSwipeRef.current = null;
+    dragOffsetRef.current = 0;
+    setIsDragging(false);
+    setIsPaused(false);
+    setDragOffsetPx(0);
+
+    if (isStatic || offset === 0) return;
+
+    const threshold = 30;
+    if (Math.abs(offset) >= threshold) {
+      didDragRef.current = true;
+      window.setTimeout(() => {
+        didDragRef.current = false;
+      }, 250);
+
+      if (offset < 0) {
+        handleNext();
+      } else {
+        handlePrev();
+      }
+    } else if (Math.abs(offset) > 8) {
+      didDragRef.current = true;
+      window.setTimeout(() => {
+        didDragRef.current = false;
+      }, 200);
+      setEnableTransition(true);
+    }
+  };
+
+  // Touch gesture handlers (comfortable mobile swipe)
   const handleTouchStart = (e: React.TouchEvent) => {
+    lastTouchTimeRef.current = Date.now();
     if (isStatic) return;
     setIsPaused(true);
-    setTouchStartX(e.targetTouches[0].clientX);
-    setTouchEndX(e.targetTouches[0].clientX);
+    setEnableTransition(false);
+    dragStartXRef.current = e.targetTouches[0].clientX;
+    dragStartYRef.current = e.targetTouches[0].clientY;
+    isHorizontalSwipeRef.current = null;
+    dragOffsetRef.current = 0;
+    setDragOffsetPx(0);
+    setIsDragging(true);
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
-    if (isStatic) return;
-    setTouchEndX(e.targetTouches[0].clientX);
+    lastTouchTimeRef.current = Date.now();
+    if (isStatic || dragStartXRef.current === null || dragStartYRef.current === null) return;
+    const dx = e.targetTouches[0].clientX - dragStartXRef.current;
+    const dy = e.targetTouches[0].clientY - dragStartYRef.current;
+
+    if (isHorizontalSwipeRef.current === null) {
+      if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          isHorizontalSwipeRef.current = true;
+        } else {
+          isHorizontalSwipeRef.current = false;
+          setIsDragging(false);
+          setIsPaused(false);
+          setDragOffsetPx(0);
+          dragOffsetRef.current = 0;
+          return;
+        }
+      } else {
+        return;
+      }
+    }
+
+    if (isHorizontalSwipeRef.current) {
+      dragOffsetRef.current = dx;
+      setDragOffsetPx(dx);
+      if (Math.abs(dx) > 8) {
+        didDragRef.current = true;
+      }
+    }
   };
 
   const handleTouchEnd = () => {
+    lastTouchTimeRef.current = Date.now();
     if (isStatic) return;
-    setIsPaused(false);
-    if (touchStartX !== null && touchEndX !== null) {
-      const diff = touchStartX - touchEndX;
-      if (diff > 40) {
-        handleNext();
-      } else if (diff < -40) {
-        handlePrev();
-      }
-    }
-    setTouchStartX(null);
-    setTouchEndX(null);
+    finishDrag();
   };
 
-  // Mouse drag handlers for desktop swipe
+  // Mouse drag handlers for desktop swipe (with window listeners)
   const handleMouseDown = (e: React.MouseEvent) => {
-    if (isStatic) return;
+    if (isStatic || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
     setIsPaused(true);
+    setEnableTransition(false);
     setIsDragging(true);
-    setTouchStartX(e.clientX);
-    setTouchEndX(e.clientX);
-  };
+    dragStartXRef.current = e.clientX;
+    dragStartYRef.current = e.clientY;
+    isHorizontalSwipeRef.current = true;
+    dragOffsetRef.current = 0;
+    setDragOffsetPx(0);
 
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (isStatic || !isDragging) return;
-    setTouchEndX(e.clientX);
-  };
-
-  const handleMouseUp = () => {
-    if (isStatic) return;
-    if (isDragging) {
-      setIsPaused(false);
-      setIsDragging(false);
-      if (touchStartX !== null && touchEndX !== null) {
-        const diff = touchStartX - touchEndX;
-        if (diff > 40) {
-          handleNext();
-        } else if (diff < -40) {
-          handlePrev();
-        }
+    const onWindowMouseMove = (ev: MouseEvent) => {
+      if (dragStartXRef.current === null) return;
+      const dx = ev.clientX - dragStartXRef.current;
+      dragOffsetRef.current = dx;
+      setDragOffsetPx(dx);
+      if (Math.abs(dx) > 6) {
+        didDragRef.current = true;
       }
-      setTouchStartX(null);
-      setTouchEndX(null);
-    }
+    };
+
+    const onWindowMouseUp = () => {
+      window.removeEventListener('mousemove', onWindowMouseMove);
+      window.removeEventListener('mouseup', onWindowMouseUp);
+      finishDrag();
+    };
+
+    window.addEventListener('mousemove', onWindowMouseMove);
+    window.addEventListener('mouseup', onWindowMouseUp);
   };
 
   if (N === 0) return null;
@@ -137,32 +203,38 @@ const BannerRow: React.FC<BannerRowProps> = ({ title, icon, items, autoSlideInte
 
   return (
     <div className="banner-row-block">
-      <div className="banner-row-header">
-        <div className="banner-row-title">
-          {icon}
-          <span>{title}</span>
+      {showHeader && (
+        <div className="banner-row-header">
+          <div className="banner-row-title">
+            {icon}
+            <span>{title}</span>
+          </div>
+          <div className="banner-row-counter">
+            {isStatic ? `${N} ta` : `${activeRealIndex + 1} / ${N}`}
+          </div>
         </div>
-        <div className="banner-row-counter">
-          {isStatic ? `${N} ta` : `${activeRealIndex + 1} / ${N}`}
-        </div>
-      </div>
+      )}
 
       <div
         className="banner-carousel-container"
-        style={{ userSelect: 'none', touchAction: 'pan-y' }}
-        onMouseEnter={() => !isStatic && setIsPaused(true)}
+        style={{
+          userSelect: 'none',
+          touchAction: 'pan-y',
+          cursor: !isStatic ? (isDragging ? 'grabbing' : 'grab') : 'default'
+        }}
+        onMouseEnter={() => {
+          if (!isStatic && Date.now() - lastTouchTimeRef.current > 500) setIsPaused(true);
+        }}
         onMouseLeave={() => {
-          if (!isStatic) {
+          if (!isStatic && !isDragging) {
             setIsPaused(false);
-            if (isDragging) handleMouseUp();
           }
         }}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
         onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
       >
         <div
           className="banner-slides-track"
@@ -181,38 +253,95 @@ const BannerRow: React.FC<BannerRowProps> = ({ title, icon, items, autoSlideInte
                   display: 'flex',
                   gap: '8px',
                   width: '100%',
-                  transform: `translateX(calc(-${virtualIndex} * ((100% + 8px) / 3)))`,
-                  transition: enableTransition ? 'transform 0.45s cubic-bezier(0.25, 1, 0.5, 1)' : 'none',
+                  transform: `translateX(calc(-${virtualIndex} * ((100% + 8px) / 3) + ${dragOffsetPx}px))`,
+                  transition: (enableTransition && !isDragging) ? 'transform 0.45s cubic-bezier(0.25, 1, 0.5, 1)' : 'none',
                 }
           }
         >
-          {displayItems.map((item, idx) => (
-            <div
-              key={`${item.id || idx}-${idx}`}
-              className="banner-slide-item"
-              onClick={() => {
-                if (!isDragging || Math.abs((touchStartX || 0) - (touchEndX || 0)) < 10) {
+          {displayItems.map((item, idx) => {
+            const imgSrc = item.image?.trim() || '';
+            const isBroken = !imgSrc || !!failedUrls[imgSrc];
+            const isAksiya = item.type === 'aksiya';
+            return (
+              <div
+                key={`${item.id || idx}-${idx}`}
+                className="banner-slide-item"
+                onClick={() => {
+                  if (didDragRef.current) {
+                    didDragRef.current = false;
+                    return;
+                  }
                   onBannerClick(item);
-                }
-              }}
-              style={{
-                cursor: 'pointer',
-                flex: '0 0 calc((100% - 16px) / 3)',
-                width: 'calc((100% - 16px) / 3)',
-              }}
-              title="Batafsil ma'lumotni ko'rish uchun bosing"
-            >
-              <div className="banner-aspect-row">
-                <img
-                  src={item.image}
-                  alt={item.title}
-                  className="banner-image"
-                  loading="lazy"
-                  draggable={false}
-                />
+                }}
+                style={{
+                  cursor: !isStatic && isDragging ? 'grabbing' : 'pointer',
+                  flex: '0 0 calc((100% - 16px) / 3)',
+                  width: 'calc((100% - 16px) / 3)',
+                }}
+                title="Batafsil ma'lumotni ko'rish uchun bosing"
+              >
+                <div className="banner-aspect-row">
+                  {!isBroken ? (
+                    <img
+                      src={imgSrc}
+                      alt={item.title}
+                      className="banner-image"
+                      decoding="async"
+                      draggable={false}
+                      onError={() => {
+                        setFailedUrls((prev) => (prev[imgSrc] ? prev : { ...prev, [imgSrc]: true }));
+                      }}
+                    />
+                  ) : (
+                    <div
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        background: isAksiya
+                          ? 'linear-gradient(135deg, #fdf2f8 0%, #fce7f3 50%, #fbcfe8 100%)'
+                          : 'linear-gradient(135deg, #f0f9ff 0%, #e0f2fe 50%, #bae6fd 100%)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: '6px 8px',
+                        textAlign: 'center',
+                        gap: 4
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: 9,
+                          fontWeight: 800,
+                          textTransform: 'uppercase',
+                          padding: '2px 6px',
+                          borderRadius: 6,
+                          background: isAksiya ? '#ec4899' : '#0284c7',
+                          color: '#ffffff'
+                        }}
+                      >
+                        {item.discount || item.tag || (isAksiya ? 'Aksiya' : 'Reklama')}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 800,
+                          color: '#0f172a',
+                          lineHeight: 1.2,
+                          display: '-webkit-box',
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: 'vertical',
+                          overflow: 'hidden'
+                        }}
+                      >
+                        {item.title}
+                      </span>
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
 
         {/* Indicators Dots - ONLY shown when N >= 4 */}
@@ -237,9 +366,11 @@ const BannerRow: React.FC<BannerRowProps> = ({ title, icon, items, autoSlideInte
   );
 };
 
-export const BannerSlider: React.FC = () => {
+export const BannerSlider: React.FC<{ showHeaders?: boolean }> = ({ showHeaders = false }) => {
   const [banners, setBanners] = useState<BannerItem[]>([]);
   const [selectedBanner, setSelectedBanner] = useState<BannerItem | null>(null);
+  const [modalImgSrc, setModalImgSrc] = useState<string>('');
+  const [modalImgFailed, setModalImgFailed] = useState<boolean>(false);
 
   useEffect(() => {
     const unsubscribe = subscribeToBanners((data) => {
@@ -254,6 +385,8 @@ export const BannerSlider: React.FC = () => {
   const handleBannerClick = (item: BannerItem) => {
     const currentCount = item.viewsCount || 0;
     setSelectedBanner({ ...item, viewsCount: currentCount + 1 });
+    setModalImgSrc((item.detailImage || item.image || '').trim());
+    setModalImgFailed(false);
     if (item.id) {
       incrementBannerViews(item.id);
     }
@@ -278,6 +411,7 @@ export const BannerSlider: React.FC = () => {
           icon={<Megaphone size={18} className="banner-header-icon reklama" />}
           items={reklamaItems}
           autoSlideInterval={4500}
+          showHeader={showHeaders}
           onBannerClick={handleBannerClick}
         />
       )}
@@ -289,6 +423,7 @@ export const BannerSlider: React.FC = () => {
           icon={<Tag size={18} className="banner-header-icon aksiya" />}
           items={aksiyaItems}
           autoSlideInterval={5000}
+          showHeader={showHeaders}
           onBannerClick={handleBannerClick}
         />
       )}
@@ -330,19 +465,39 @@ export const BannerSlider: React.FC = () => {
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Full Cover Image - Crisp and Clear */}
-            <img
-              src={selectedBanner.detailImage || selectedBanner.image}
-              alt={selectedBanner.title}
-              style={{
-                position: 'absolute',
-                inset: 0,
-                width: '100%',
-                height: '100%',
-                objectFit: 'cover',
-                objectPosition: 'center'
-              }}
-            />
+            {/* Full Cover Image - Crisp and Clear with fallback */}
+            {modalImgSrc && !modalImgFailed ? (
+              <img
+                src={modalImgSrc}
+                alt={selectedBanner.title}
+                onError={() => {
+                  const primaryImg = (selectedBanner.image || '').trim();
+                  if (modalImgSrc !== primaryImg && primaryImg) {
+                    setModalImgSrc(primaryImg);
+                  } else {
+                    setModalImgFailed(true);
+                  }
+                }}
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'cover',
+                  objectPosition: 'center'
+                }}
+              />
+            ) : (
+              <div
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  background: selectedBanner.type === 'aksiya'
+                    ? 'linear-gradient(135deg, #4c0519 0%, #831843 50%, #0f172a 100%)'
+                    : 'linear-gradient(135deg, #0c4a6e 0%, #0369a1 50%, #0f172a 100%)'
+                }}
+              />
+            )}
 
             {/* Subtle Gradient overlay only at top and bottom edges for minimal contrast */}
             <div

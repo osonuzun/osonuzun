@@ -37,7 +37,12 @@ service cloud.firestore {
 
     match /banners/{bannerId} {
       allow read: if true;
-      allow create, update, delete: if isSignedIn();
+      allow create, delete: if isSignedIn();
+      allow update: if isSignedIn() || (
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewsCount']) &&
+        request.resource.data.viewsCount is int &&
+        request.resource.data.viewsCount == resource.data.get('viewsCount', 0) + 1
+      );
     }
 
     // Orders & Ratings (Faqat ro'yxatdan o'tgan / login qilgan mijozlar buyurtma bera oladi va boshqaradi)

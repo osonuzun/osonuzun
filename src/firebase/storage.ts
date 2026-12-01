@@ -67,11 +67,22 @@ export const compressImageToDataUrl = async (file: File, maxWidth = 1000, qualit
   return new Promise((resolve) => {
     const reader = new FileReader();
     reader.onload = (e) => {
+      const rawResult = (e.target?.result as string) || '';
+      if (file.type === 'image/svg+xml') {
+        resolve(rawResult);
+        return;
+      }
+
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
+        let width = img.naturalWidth || img.width;
+        let height = img.naturalHeight || img.height;
+
+        if (!width || !height) {
+          resolve(rawResult);
+          return;
+        }
 
         if (width > maxWidth) {
           height = Math.round((height * maxWidth) / width);
@@ -86,21 +97,36 @@ export const compressImageToDataUrl = async (file: File, maxWidth = 1000, qualit
           ctx.imageSmoothingQuality = 'high';
           ctx.drawImage(img, 0, 0, width, height);
           try {
-            const dataUrl = canvas.toDataURL('image/webp', quality);
-            resolve(dataUrl);
-            return;
+            const webpUrl = canvas.toDataURL('image/webp', quality);
+            if (webpUrl && webpUrl.startsWith('data:image/webp')) {
+              resolve(webpUrl);
+              return;
+            }
           } catch {
-            const fallbackJpeg = canvas.toDataURL('image/jpeg', quality);
-            resolve(fallbackJpeg);
+            // fallback to JPEG below
+          }
+
+          // Composite onto white background before JPEG export so transparent PNGs do not turn black
+          const jpegCanvas = document.createElement('canvas');
+          jpegCanvas.width = width;
+          jpegCanvas.height = height;
+          const jpegCtx = jpegCanvas.getContext('2d');
+          if (jpegCtx) {
+            jpegCtx.fillStyle = '#ffffff';
+            jpegCtx.fillRect(0, 0, width, height);
+            jpegCtx.imageSmoothingEnabled = true;
+            jpegCtx.imageSmoothingQuality = 'high';
+            jpegCtx.drawImage(img, 0, 0, width, height);
+            resolve(jpegCanvas.toDataURL('image/jpeg', quality));
             return;
           }
         }
-        resolve(e.target?.result as string || '');
+        resolve(rawResult);
       };
       img.onerror = () => {
-        resolve(e.target?.result as string || '');
+        resolve(rawResult);
       };
-      img.src = e.target?.result as string;
+      img.src = rawResult;
     };
     reader.onerror = () => resolve('');
     reader.readAsDataURL(file);

@@ -225,8 +225,13 @@ const CartPage: React.FC = () => {
           map.setView([zoneCenter.lat, zoneCenter.lng], zoneZoom);
         }
         validateBoundary(zoneCenter.lat, zoneCenter.lng, boundary);
-      } else if (location) {
-        validateBoundary(location.lat, location.lng, boundary);
+      } else {
+        setLocation((prevLoc) => {
+          if (prevLoc) {
+            validateBoundary(prevLoc.lat, prevLoc.lng, boundary);
+          }
+          return prevLoc;
+        });
       }
     });
 
@@ -1161,18 +1166,39 @@ const CartPage: React.FC = () => {
                     >
                       {/* Thumbnail & Info */}
                       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0 }}>
-                        <img
-                          src={item.imageUrl}
-                          alt={item.name}
-                          style={{
-                            width: 42,
-                            height: 42,
-                            borderRadius: 8,
-                            objectFit: 'cover',
-                            flexShrink: 0,
-                            background: '#f1f5f9'
-                          }}
-                        />
+                        {item.imageUrl ? (
+                          <img
+                            src={item.imageUrl}
+                            alt={item.name}
+                            onError={(e) => {
+                              (e.currentTarget as HTMLImageElement).style.display = 'none';
+                            }}
+                            style={{
+                              width: 42,
+                              height: 42,
+                              borderRadius: 8,
+                              objectFit: 'cover',
+                              flexShrink: 0,
+                              background: '#f1f5f9'
+                            }}
+                          />
+                        ) : (
+                          <div
+                            style={{
+                              width: 42,
+                              height: 42,
+                              borderRadius: 8,
+                              background: '#f1f5f9',
+                              flexShrink: 0,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              fontSize: 16
+                            }}
+                          >
+                            🍽️
+                          </div>
+                        )}
                         <div style={{ minWidth: 0 }}>
                           <div style={{
                             fontSize: 13,

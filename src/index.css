@@ -212,7 +212,7 @@ body {
   border-radius: 10px;
   overflow: hidden;
   border: 1px solid var(--border-medium);
-  background: #101520;
+  background: #f1f5f9;
   box-shadow: var(--shadow-sm);
 }
 
@@ -222,7 +222,7 @@ body {
   width: 100%;
   aspect-ratio: 16 / 9;
   overflow: hidden;
-  background-color: #121824;
+  background-color: #f1f5f9;
 }
 
 .banner-image {
@@ -2189,6 +2189,34 @@ body {
 .products-grid .product-card:nth-child(6) { animation-delay: 300ms; }
 .products-grid .product-card:nth-child(7) { animation-delay: 360ms; }
 .products-grid .product-card:nth-child(8) { animation-delay: 420ms; }
+
+/* Gentle Panorama Store Card Right-to-Left Slide Animation */
+@keyframes storeImgSlideCustom {
+  0% {
+    transform: translateX(var(--slide-from, 100%));
+  }
+  100% {
+    transform: translateX(var(--slide-to, 0%));
+  }
+}
+
+@keyframes storeImgSlideOutLeft {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes storeImgSlideInRight {
+  0% {
+    transform: translateX(100%);
+  }
+  100% {
+    transform: translateX(0%);
+  }
+}
 
 /* Gentle Panorama Store Card Left-to-Right Slide Animation */
 @keyframes storeImgSlideOutRight {

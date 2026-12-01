@@ -1185,12 +1185,22 @@ const CourierDetailModal: React.FC<{
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 16, background: '#1e293b', padding: 16, borderRadius: 16, marginBottom: 20, border: '1px solid #334155' }}>
               {courier.avatarUrl ? (
-                <img src={courier.avatarUrl} alt={courier.name || courier.username} style={{ width: 72, height: 72, borderRadius: '50%', objectFit: 'cover', border: '2px solid #38bdf8' }} />
-              ) : (
-                <div style={{ width: 72, height: 72, borderRadius: '50%', background: 'rgba(14, 165, 233, 0.2)', border: '2px solid #0ea5e9', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#38bdf8', fontWeight: 800, fontSize: 26 }}>
-                  {(courier.name || courier.username)[0].toUpperCase()}
-                </div>
-              )}
+                <img
+                  src={courier.avatarUrl}
+                  alt={courier.name || courier.username}
+                  onError={(e) => {
+                    const img = e.currentTarget as HTMLImageElement;
+                    img.style.display = 'none';
+                    if (img.nextElementSibling) {
+                      (img.nextElementSibling as HTMLElement).style.display = 'flex';
+                    }
+                  }}
+                  style={{ width: 72, height: 72, borderRadius: '50%', objectFit: 'cover', border: '2px solid #38bdf8' }}
+                />
+              ) : null}
+              <div style={{ width: 72, height: 72, borderRadius: '50%', background: 'rgba(14, 165, 233, 0.2)', border: '2px solid #0ea5e9', display: courier.avatarUrl ? 'none' : 'flex', alignItems: 'center', justifyContent: 'center', color: '#38bdf8', fontWeight: 800, fontSize: 26 }}>
+                {(courier.name || courier.username)[0].toUpperCase()}
+              </div>
               <div>
                 <h2 style={{ fontSize: 20, fontWeight: 800, color: '#f8fafc', margin: 0 }}>{courier.name || '—'}</h2>
                 <div style={{ fontSize: 14, color: '#38bdf8', fontWeight: 700, marginTop: 2 }}>@{courier.username}</div>
@@ -5984,8 +5994,20 @@ const AdminPage: React.FC = () => {
                             <span style={{ fontSize: 10, fontWeight: 700, color: '#38bdf8', textTransform: 'uppercase' }}>
                               Rasm 1 (Panarama)
                             </span>
-                            <div style={{ width: '100%', aspectRatio: '16/9', borderRadius: 10, overflow: 'hidden', background: '#020617', border: '1px solid #1e293b' }}>
-                              <img src={item.image} alt={item.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                            <div style={{ width: '100%', aspectRatio: '16/9', borderRadius: 10, overflow: 'hidden', background: '#020617', border: '1px solid #1e293b', position: 'relative' }}>
+                              <img
+                                src={item.image}
+                                alt={item.title}
+                                onError={(e) => {
+                                  const img = e.currentTarget as HTMLImageElement;
+                                  img.style.display = 'none';
+                                  if (img.nextElementSibling) (img.nextElementSibling as HTMLElement).style.display = 'flex';
+                                }}
+                                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                              />
+                              <div style={{ display: 'none', width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center', padding: 8, textAlign: 'center', fontSize: 11, fontWeight: 700, color: '#f87171', background: 'rgba(239, 68, 68, 0.1)' }}>
+                                ⚠️ Rasm havolasi ishlamayapti (qayta yuklang)
+                              </div>
                             </div>
                           </div>
 
@@ -5994,8 +6016,20 @@ const AdminPage: React.FC = () => {
                             <span style={{ fontSize: 10, fontWeight: 700, color: '#ec4899', textTransform: 'uppercase' }}>
                               Rasm 2 (Batafsil)
                             </span>
-                            <div style={{ width: '100%', aspectRatio: '16/9', borderRadius: 10, overflow: 'hidden', background: '#020617', border: '1px solid #1e293b' }}>
-                              <img src={item.detailImage || item.image} alt={item.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                            <div style={{ width: '100%', aspectRatio: '16/9', borderRadius: 10, overflow: 'hidden', background: '#020617', border: '1px solid #1e293b', position: 'relative' }}>
+                              <img
+                                src={item.detailImage || item.image}
+                                alt={item.title}
+                                onError={(e) => {
+                                  const img = e.currentTarget as HTMLImageElement;
+                                  img.style.display = 'none';
+                                  if (img.nextElementSibling) (img.nextElementSibling as HTMLElement).style.display = 'flex';
+                                }}
+                                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                              />
+                              <div style={{ display: 'none', width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center', padding: 8, textAlign: 'center', fontSize: 11, fontWeight: 700, color: '#f87171', background: 'rgba(239, 68, 68, 0.1)' }}>
+                                ⚠️ Rasm havolasi ishlamayapti (qayta yuklang)
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -7850,12 +7884,22 @@ const AdminPage: React.FC = () => {
                         <td style={{ color: 'var(--text-muted)', width: 40 }}>{i+1}</td>
                         <td>
                           {u.avatarUrl ? (
-                            <img src={u.avatarUrl} alt={u.name || u.username} style={{ width: 42, height: 42, borderRadius: '50%', objectFit: 'cover', border: '1px solid #38bdf8' }} />
-                          ) : (
-                            <div style={{ width: 42, height: 42, borderRadius: '50%', background: 'rgba(14, 165, 233, 0.15)', border: '1px solid #0ea5e9', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#38bdf8', fontWeight: 800, fontSize: 16 }}>
-                              {(u.name || u.username)[0].toUpperCase()}
-                            </div>
-                          )}
+                            <img
+                              src={u.avatarUrl}
+                              alt={u.name || u.username}
+                              onError={(e) => {
+                                const img = e.currentTarget as HTMLImageElement;
+                                img.style.display = 'none';
+                                if (img.nextElementSibling) {
+                                  (img.nextElementSibling as HTMLElement).style.display = 'flex';
+                                }
+                              }}
+                              style={{ width: 42, height: 42, borderRadius: '50%', objectFit: 'cover', border: '1px solid #38bdf8' }}
+                            />
+                          ) : null}
+                          <div style={{ width: 42, height: 42, borderRadius: '50%', background: 'rgba(14, 165, 233, 0.15)', border: '1px solid #0ea5e9', display: u.avatarUrl ? 'none' : 'flex', alignItems: 'center', justifyContent: 'center', color: '#38bdf8', fontWeight: 800, fontSize: 16 }}>
+                            {(u.name || u.username)[0].toUpperCase()}
+                          </div>
                         </td>
                         <td>
                           <div style={{ fontWeight: 700, color: '#f8fafc', fontSize: 14 }}>{u.name || '—'}</div>

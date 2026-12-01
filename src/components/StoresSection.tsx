@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Store, Clock, MapPin, ArrowRight, Search, Lock, AlertCircle, X, LogIn, UserPlus, ShieldAlert } from 'lucide-react';
 import { Store as StoreType } from '../types';
 import { defaultStoresList, getProducts, subscribeUserProfiles } from '../firebase/firestore';
@@ -155,44 +155,282 @@ interface PanoramaStoreCardProps {
   onSelectStore: (store: StoreType) => void;
 }
 
-// Panorama Rotating Store Card with smooth left-to-right slide transition
+const DEFAULT_STORE_IMAGE = 'https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=600&auto=format&fit=crop&q=80';
+
+// Panorama Rotating Store Card with slow auto-slide and comfortable manual swipe (zero black-flash)
 export const PanoramaStoreCard: React.FC<PanoramaStoreCardProps> = ({ store, index, onSelectStore }) => {
-  const images = (store.images && store.images.length > 0)
-    ? store.images
-    : ['https://images.unsplash.com/photo-1555396273-367ea4eb4db5?w=600&auto=format&fit=crop&q=80'];
+  const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
+  const validImages = React.useMemo(() => {
+    const raw = (store.images || []).filter((u) => typeof u === 'string' && u.trim().length > 0 && !failedUrls[u]);
+    return raw.length > 0 ? raw : [DEFAULT_STORE_IMAGE];
+  }, [store.images, failedUrls]);
 
   const [currentImgIndex, setCurrentImgIndex] = useState(0);
   const [prevImgIndex, setPrevImgIndex] = useState<number | null>(null);
-  const [isAnimating, setIsAnimating] = useState(false);
+  const [slideInfo, setSlideInfo] = useState<{
+    fromPrev: string;
+    toPrev: string;
+    fromCurr: string;
+    toCurr: string;
+    durationMs: number;
+    easing: string;
+  } | null>(null);
+  const [snapBackState, setSnapBackState] = useState<{ fromOffset: number; neighborIdx: number; neighborStart: string; neighborEnd: string } | null>(null);
+
   const [isHovered, setIsHovered] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragOffset, setDragOffset] = useState(0);
+  const [manualInteractionTick, setManualInteractionTick] = useState(0);
+
+  const dragStartXRef = useRef<number | null>(null);
+  const dragStartYRef = useRef<number | null>(null);
+  const isHorizontalSwipeRef = useRef<boolean | null>(null);
+  const dragOffsetRef = useRef(0);
+  const didSwipeRef = useRef(false);
+  const lastTouchTimeRef = useRef(0);
+  const animTimerRef = useRef<number | null>(null);
+  const snapTimerRef = useRef<number | null>(null);
+
+  const len = validImages.length;
 
   useEffect(() => {
-    if (images.length <= 1 || isHovered) return;
-    const interval = setInterval(() => {
-      setCurrentImgIndex(prev => {
-        const next = (prev + 1) % images.length;
+    if (currentImgIndex >= len) {
+      setCurrentImgIndex(0);
+      setPrevImgIndex(null);
+      setSlideInfo(null);
+    }
+  }, [len, currentImgIndex]);
+
+  useEffect(() => {
+    return () => {
+      if (animTimerRef.current) window.clearTimeout(animTimerRef.current);
+      if (snapTimerRef.current) window.clearTimeout(snapTimerRef.current);
+    };
+  }, []);
+
+  const triggerSlideTransition = (
+    nextIdx: number,
+    prevIdx: number,
+    direction: 'next' | 'prev',
+    startOffsetPx = 0,
+    durationMs = 1200
+  ) => {
+    if (animTimerRef.current) window.clearTimeout(animTimerRef.current);
+    if (snapTimerRef.current) window.clearTimeout(snapTimerRef.current);
+    setSnapBackState(null);
+
+    const isAuto = startOffsetPx === 0 && durationMs >= 1000;
+    const easing = isAuto ? 'cubic-bezier(0.25, 1, 0.5, 1)' : 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+    if (direction === 'next') {
+      setSlideInfo({
+        fromPrev: `${startOffsetPx}px`,
+        toPrev: '-100%',
+        fromCurr: startOffsetPx !== 0 ? `calc(100% + ${startOffsetPx}px)` : '100%',
+        toCurr: '0%',
+        durationMs,
+        easing
+      });
+    } else {
+      setSlideInfo({
+        fromPrev: `${startOffsetPx}px`,
+        toPrev: '100%',
+        fromCurr: startOffsetPx !== 0 ? `calc(-100% + ${startOffsetPx}px)` : '-100%',
+        toCurr: '0%',
+        durationMs,
+        easing
+      });
+    }
+
+    setPrevImgIndex(prevIdx);
+    setCurrentImgIndex(nextIdx);
+
+    animTimerRef.current = window.setTimeout(() => {
+      setPrevImgIndex(null);
+      setSlideInfo(null);
+    }, durationMs);
+  };
+
+  // Auto-slide every 5s when not hovered/dragging
+  useEffect(() => {
+    if (len <= 1 || isHovered || isDragging) return;
+    const interval = window.setInterval(() => {
+      setCurrentImgIndex((prev) => {
+        const next = (prev + 1) % len;
+        if (animTimerRef.current) window.clearTimeout(animTimerRef.current);
+        if (snapTimerRef.current) window.clearTimeout(snapTimerRef.current);
+        setSnapBackState(null);
+        setSlideInfo({
+          fromPrev: '0%',
+          toPrev: '-100%',
+          fromCurr: '100%',
+          toCurr: '0%',
+          durationMs: 1200,
+          easing: 'cubic-bezier(0.25, 1, 0.5, 1)'
+        });
         setPrevImgIndex(prev);
-        setIsAnimating(true);
+        animTimerRef.current = window.setTimeout(() => {
+          setPrevImgIndex(null);
+          setSlideInfo(null);
+        }, 1200);
         return next;
       });
-    }, 3500); // Rotates every 3.5 seconds with smooth slide
-    return () => clearInterval(interval);
-  }, [images.length, isHovered]);
+    }, 5000);
+    return () => window.clearInterval(interval);
+  }, [len, isHovered, isDragging, manualInteractionTick]);
 
-  useEffect(() => {
-    if (!isAnimating) return;
-    const timer = setTimeout(() => {
-      setIsAnimating(false);
-      setPrevImgIndex(null);
-    }, 700);
-    return () => clearTimeout(timer);
-  }, [isAnimating]);
+  const finishDrag = () => {
+    const offset = dragOffsetRef.current;
+    dragStartXRef.current = null;
+    dragStartYRef.current = null;
+    isHorizontalSwipeRef.current = null;
+    dragOffsetRef.current = 0;
+    setIsDragging(false);
+    setDragOffset(0);
+
+    if (len <= 1 || offset === 0) return;
+
+    const threshold = 32;
+    if (Math.abs(offset) >= threshold) {
+      didSwipeRef.current = true;
+      window.setTimeout(() => {
+        didSwipeRef.current = false;
+      }, 250);
+
+      if (offset < 0) {
+        const nextIdx = (currentImgIndex + 1) % len;
+        triggerSlideTransition(nextIdx, currentImgIndex, 'next', offset, 380);
+      } else {
+        const prevIdx = (currentImgIndex - 1 + len) % len;
+        triggerSlideTransition(prevIdx, currentImgIndex, 'prev', offset, 380);
+      }
+      setManualInteractionTick((t) => t + 1);
+    } else {
+      if (Math.abs(offset) > 6) {
+        didSwipeRef.current = true;
+        window.setTimeout(() => {
+          didSwipeRef.current = false;
+        }, 200);
+      }
+      const neighborIdx = offset < 0 ? (currentImgIndex + 1) % len : (currentImgIndex - 1 + len) % len;
+      setSnapBackState({
+        fromOffset: offset,
+        neighborIdx,
+        neighborStart: offset < 0 ? `calc(100% + ${offset}px)` : `calc(-100% + ${offset}px)`,
+        neighborEnd: offset < 0 ? '100%' : '-100%'
+      });
+      if (snapTimerRef.current) window.clearTimeout(snapTimerRef.current);
+      snapTimerRef.current = window.setTimeout(() => {
+        setSnapBackState(null);
+      }, 260);
+    }
+  };
+
+  // Touch handlers (mobile comfortable swipe)
+  const handleTouchStart = (e: React.TouchEvent) => {
+    lastTouchTimeRef.current = Date.now();
+    if (len <= 1) return;
+    if (animTimerRef.current) window.clearTimeout(animTimerRef.current);
+    if (snapTimerRef.current) window.clearTimeout(snapTimerRef.current);
+    setPrevImgIndex(null);
+    setSlideInfo(null);
+    setSnapBackState(null);
+
+    dragStartXRef.current = e.touches[0].clientX;
+    dragStartYRef.current = e.touches[0].clientY;
+    isHorizontalSwipeRef.current = null;
+    dragOffsetRef.current = 0;
+    setDragOffset(0);
+    setIsDragging(true);
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    lastTouchTimeRef.current = Date.now();
+    if (len <= 1 || dragStartXRef.current === null || dragStartYRef.current === null) return;
+    const dx = e.touches[0].clientX - dragStartXRef.current;
+    const dy = e.touches[0].clientY - dragStartYRef.current;
+
+    if (isHorizontalSwipeRef.current === null) {
+      if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          isHorizontalSwipeRef.current = true;
+        } else {
+          isHorizontalSwipeRef.current = false;
+          setIsDragging(false);
+          setDragOffset(0);
+          dragOffsetRef.current = 0;
+          return;
+        }
+      } else {
+        return;
+      }
+    }
+
+    if (isHorizontalSwipeRef.current) {
+      dragOffsetRef.current = dx;
+      setDragOffset(dx);
+      if (Math.abs(dx) > 8) {
+        didSwipeRef.current = true;
+      }
+    }
+  };
+
+  const handleTouchEnd = () => {
+    lastTouchTimeRef.current = Date.now();
+    setIsHovered(false);
+    if (isDragging) {
+      finishDrag();
+    }
+  };
+
+  // Mouse drag handlers (desktop comfortable drag)
+  const handleMouseDown = (e: React.MouseEvent) => {
+    if (len <= 1 || e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    if (animTimerRef.current) window.clearTimeout(animTimerRef.current);
+    if (snapTimerRef.current) window.clearTimeout(snapTimerRef.current);
+    setPrevImgIndex(null);
+    setSlideInfo(null);
+    setSnapBackState(null);
+
+    dragStartXRef.current = e.clientX;
+    dragStartYRef.current = e.clientY;
+    isHorizontalSwipeRef.current = true;
+    dragOffsetRef.current = 0;
+    setDragOffset(0);
+    setIsDragging(true);
+
+    const onWindowMouseMove = (ev: MouseEvent) => {
+      if (dragStartXRef.current === null) return;
+      const dx = ev.clientX - dragStartXRef.current;
+      dragOffsetRef.current = dx;
+      setDragOffset(dx);
+      if (Math.abs(dx) > 6) {
+        didSwipeRef.current = true;
+      }
+    };
+
+    const onWindowMouseUp = () => {
+      window.removeEventListener('mousemove', onWindowMouseMove);
+      window.removeEventListener('mouseup', onWindowMouseUp);
+      finishDrag();
+    };
+
+    window.addEventListener('mousemove', onWindowMouseMove);
+    window.addEventListener('mouseup', onWindowMouseUp);
+  };
 
   const { isOpen, hoursText } = isStoreOpen(store.hours, store.manualStatus);
 
   return (
     <div
-      onClick={() => onSelectStore(store)}
+      onClick={() => {
+        if (didSwipeRef.current) {
+          didSwipeRef.current = false;
+          return;
+        }
+        onSelectStore(store);
+      }}
       style={{
         background: '#ffffff',
         border: '1px solid #e2e8f0',
@@ -208,58 +446,120 @@ export const PanoramaStoreCard: React.FC<PanoramaStoreCardProps> = ({ store, ind
       }}
       className="store-panorama-card hover-card"
     >
-      {/* Panorama Image Carousel Box (16:9 Format) with smooth Left-to-Right slide */}
+      {/* Panorama Image Carousel Box (16:9 Format) with manual swipe & slow auto-slide */}
       <div
-        onMouseEnter={() => setIsHovered(true)}
+        onMouseEnter={() => {
+          if (Date.now() - lastTouchTimeRef.current > 500) setIsHovered(true);
+        }}
         onMouseLeave={() => setIsHovered(false)}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
+        onMouseDown={handleMouseDown}
         style={{
           position: 'relative',
           width: '100%',
           aspectRatio: '16 / 9',
-          background: '#0f172a',
-          overflow: 'hidden'
+          background: '#e2e8f0',
+          overflow: 'hidden',
+          userSelect: 'none',
+          touchAction: 'pan-y',
+          cursor: len > 1 ? (isDragging ? 'grabbing' : 'grab') : 'pointer'
         }}
       >
-        {/* Outgoing Image sliding out to the right */}
-        {isAnimating && prevImgIndex !== null && (
-          <img
-            key={`prev-${prevImgIndex}-${images[prevImgIndex]}`}
-            src={images[prevImgIndex]}
-            alt={store.name}
-            style={{
-              position: 'absolute',
-              top: 0,
-              left: 0,
-              width: '100%',
-              height: '100%',
-              objectFit: 'cover',
-              filter: isOpen ? 'none' : 'grayscale(60%) brightness(80%)',
-              animation: 'storeImgSlideOutRight 0.7s cubic-bezier(0.25, 1, 0.5, 1) forwards',
-              willChange: 'transform',
-              zIndex: 1
-            }}
-          />
-        )}
+        {/* Keep all images mounted so base64/decoded images never flash black during slide */}
+        {validImages.map((imgUrl, idx) => {
+          const isCurrent = idx === currentImgIndex;
+          const isPrev = idx === prevImgIndex && prevImgIndex !== currentImgIndex;
+          const nextNeighborIdx = (currentImgIndex + 1) % len;
+          const prevNeighborIdx = (currentImgIndex - 1 + len) % len;
 
-        {/* Incoming / Current Image entering from the left */}
-        <img
-          key={`curr-${currentImgIndex}-${images[currentImgIndex]}`}
-          src={images[currentImgIndex]}
-          alt={store.name}
-          style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            width: '100%',
-            height: '100%',
-            objectFit: 'cover',
-            filter: isOpen ? 'none' : 'grayscale(60%) brightness(80%)',
-            animation: isAnimating ? 'storeImgSlideInLeft 0.7s cubic-bezier(0.25, 1, 0.5, 1) forwards' : 'none',
-            transform: isAnimating ? undefined : 'translateX(0%)',
-            willChange: 'transform',
-            zIndex: 2
-          }}
-        />
+          let transform = 'translateX(100%)';
+          let zIndex = 0;
+          let opacity = 0;
+          let animation: string | undefined = undefined;
+          const cssVars: Record<string, string> = {};
+
+          if (isDragging && dragOffset !== 0) {
+            if (isCurrent) {
+              zIndex = 2;
+              opacity = 1;
+              transform = `translateX(${dragOffset}px)`;
+            } else if (dragOffset < 0 && idx === nextNeighborIdx) {
+              zIndex = 2;
+              opacity = 1;
+              transform = `translateX(calc(100% + ${dragOffset}px))`;
+            } else if (dragOffset > 0 && idx === prevNeighborIdx) {
+              zIndex = 2;
+              opacity = 1;
+              transform = `translateX(calc(-100% + ${dragOffset}px))`;
+            }
+          } else if (snapBackState) {
+            if (isCurrent) {
+              zIndex = 2;
+              opacity = 1;
+              transform = 'translateX(0%)';
+              cssVars['--slide-from'] = `${snapBackState.fromOffset}px`;
+              cssVars['--slide-to'] = '0%';
+              animation = 'storeImgSlideCustom 250ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+            } else if (idx === snapBackState.neighborIdx) {
+              zIndex = 1;
+              opacity = 1;
+              transform = `translateX(${snapBackState.neighborEnd})`;
+              cssVars['--slide-from'] = snapBackState.neighborStart;
+              cssVars['--slide-to'] = snapBackState.neighborEnd;
+              animation = 'storeImgSlideCustom 250ms cubic-bezier(0.22, 1, 0.36, 1) forwards';
+            }
+          } else if (isCurrent) {
+            zIndex = 2;
+            opacity = 1;
+            transform = 'translateX(0%)';
+            if (isPrev === false && prevImgIndex !== null && prevImgIndex !== currentImgIndex && slideInfo) {
+              cssVars['--slide-from'] = slideInfo.fromCurr;
+              cssVars['--slide-to'] = slideInfo.toCurr;
+              animation = `storeImgSlideCustom ${slideInfo.durationMs}ms ${slideInfo.easing} forwards`;
+            }
+          } else if (isPrev && slideInfo) {
+            zIndex = 1;
+            opacity = 1;
+            transform = `translateX(${slideInfo.toPrev})`;
+            cssVars['--slide-from'] = slideInfo.fromPrev;
+            cssVars['--slide-to'] = slideInfo.toPrev;
+            animation = `storeImgSlideCustom ${slideInfo.durationMs}ms ${slideInfo.easing} forwards`;
+          }
+
+          return (
+            <img
+              key={`${store.id || store.name}-img-${idx}`}
+              src={imgUrl}
+              alt={store.name}
+              decoding="async"
+              draggable={false}
+              onError={() => {
+                if (imgUrl !== DEFAULT_STORE_IMAGE) {
+                  setFailedUrls((prev) => (prev[imgUrl] ? prev : { ...prev, [imgUrl]: true }));
+                }
+              }}
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                filter: isOpen ? 'none' : 'grayscale(60%) brightness(80%)',
+                transform,
+                opacity,
+                animation,
+                willChange: 'transform',
+                zIndex,
+                pointerEvents: 'none',
+                ...cssVars
+              } as React.CSSProperties}
+            />
+          );
+        })}
 
         {/* Top-Left Sequence Number Badge */}
         {index !== undefined && (
@@ -322,14 +622,14 @@ export const PanoramaStoreCard: React.FC<PanoramaStoreCardProps> = ({ store, ind
           </span>
         </div>
 
-        {/* Bottom-Left Overlay: Store Name directly on image (Enlarged font) */}
+        {/* Bottom-Left Overlay: Store Name directly on image (no dark backdrop gradient, soft text shadow only) */}
         <div style={{
           position: 'absolute',
           bottom: 0,
           left: 0,
           right: 0,
-          padding: '28px 10px 8px 10px',
-          background: 'linear-gradient(to top, rgba(15, 23, 42, 0.92) 0%, rgba(15, 23, 42, 0.4) 65%, transparent 100%)',
+          padding: '8px 10px',
+          background: 'transparent',
           display: 'flex',
           alignItems: 'flex-end',
           justifyContent: 'space-between',
@@ -341,7 +641,7 @@ export const PanoramaStoreCard: React.FC<PanoramaStoreCardProps> = ({ store, ind
             fontWeight: 800,
             color: '#ffffff',
             margin: 0,
-            textShadow: '0 2px 6px rgba(0,0,0,0.95), 0 1px 3px rgba(0,0,0,0.85)',
+            textShadow: '0 2px 8px rgba(0,0,0,0.6), 0 1px 2px rgba(0,0,0,0.45)',
             maxWidth: '85%',
             overflow: 'hidden',
             textOverflow: 'ellipsis',
@@ -353,19 +653,31 @@ export const PanoramaStoreCard: React.FC<PanoramaStoreCardProps> = ({ store, ind
           </h3>
         </div>
 
-        {/* Rotation indicator dots at bottom-right */}
-        {images.length > 1 && (
-          <div style={{ position: 'absolute', bottom: 8, right: 8, display: 'flex', gap: 3, zIndex: 10 }}>
-            {images.map((_, idx) => (
-              <div
+        {/* Rotation indicator dots at bottom-right (clickable) */}
+        {len > 1 && (
+          <div style={{ position: 'absolute', bottom: 8, right: 8, display: 'flex', gap: 4, zIndex: 10 }}>
+            {validImages.map((_, idx) => (
+              <button
                 key={idx}
+                type="button"
+                aria-label={`Rasm ${idx + 1}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (idx === currentImgIndex) return;
+                  const dir = idx > currentImgIndex ? 'next' : 'prev';
+                  triggerSlideTransition(idx, currentImgIndex, dir, 0, 420);
+                  setManualInteractionTick((t) => t + 1);
+                }}
                 style={{
-                  width: currentImgIndex === idx ? 12 : 4,
-                  height: 4,
-                  borderRadius: 2,
-                  background: currentImgIndex === idx ? '#38bdf8' : 'rgba(255,255,255,0.75)',
-                  boxShadow: '0 1px 3px rgba(0,0,0,0.6)',
-                  transition: 'all 0.3s ease'
+                  width: currentImgIndex === idx ? 14 : 6,
+                  height: 6,
+                  padding: 0,
+                  border: 'none',
+                  borderRadius: 3,
+                  background: currentImgIndex === idx ? '#38bdf8' : 'rgba(255,255,255,0.8)',
+                  boxShadow: '0 1px 3px rgba(0,0,0,0.45)',
+                  transition: 'all 0.3s ease',
+                  cursor: 'pointer'
                 }}
               />
             ))}

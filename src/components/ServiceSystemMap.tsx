@@ -13,7 +13,7 @@ import {
   UZBEKISTAN_CITY_PRESETS,
   CityPreset
 } from '../utils/geoUtils';
-import { getServiceBoundary, updateServiceBoundary, DEFAULT_SERVICE_BOUNDARY } from '../firebase/firestore';
+import { getServiceBoundaryDetailed, updateServiceBoundary, DEFAULT_SERVICE_BOUNDARY } from '../firebase/firestore';
 
 interface ServiceSystemMapProps {
   onSaved?: () => void;
@@ -31,15 +31,21 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
   // Configuration State
   const [boundaryConfig, setBoundaryConfig] = useState<ServiceBoundaryConfig>(DEFAULT_SERVICE_BOUNDARY);
   const [points, setPoints] = useState<LatLngPoint[]>(DEFAULT_SERVICE_BOUNDARY.polygon);
-  const [centerPoint, setCenterPoint] = useState<LatLngPoint>(DEFAULT_SERVICE_BOUNDARY.center || { lat: 39.6542, lng: 66.9597 });
+  const [centerPoint, setCenterPoint] = useState<LatLngPoint>(DEFAULT_SERVICE_BOUNDARY.center || { lat: 38.3075, lng: 67.9250 });
   const [zoomLevel, setZoomLevel] = useState<number>(DEFAULT_SERVICE_BOUNDARY.zoom || 13);
   const [boundaryName, setBoundaryName] = useState(DEFAULT_SERVICE_BOUNDARY.name);
-  const [selectedCity, setSelectedCity] = useState(DEFAULT_SERVICE_BOUNDARY.city || 'Samarqand shahri');
-  const [isEnabled, setIsEnabled] = useState(true);
-  const [notes, setNotes] = useState('');
+  const [selectedCity, setSelectedCity] = useState(DEFAULT_SERVICE_BOUNDARY.city || 'Uzun tumani');
+  const [isEnabled, setIsEnabled] = useState(DEFAULT_SERVICE_BOUNDARY.enabled);
+  const [notes, setNotes] = useState(DEFAULT_SERVICE_BOUNDARY.notes || '');
+  const [boundaryStatus, setBoundaryStatus] = useState<{ loaded: boolean; exists: boolean; fromServer: boolean; error?: string }>({
+    loaded: false,
+    exists: true,
+    fromServer: true
+  });
+  const [pendingConfirm, setPendingConfirm] = useState<{ message: string; onConfirm: () => void } | null>(null);
   
-  // Interactive tool states
-  const [toolMode, setToolMode] = useState<'draw' | 'edit' | 'center' | 'test'>('draw');
+  // Interactive tool states (default to 'view' so inspecting the map never adds accidental points)
+  const [toolMode, setToolMode] = useState<'view' | 'draw' | 'edit' | 'center' | 'test'>('view');
   const [mapProvider, setMapProvider] = useState<'google_hybrid' | 'google_streets' | 'yandex' | 'osm'>('google_hybrid');
   const [searchQuery, setSearchQuery] = useState('');
   const [searching, setSearching] = useState(false);
@@ -72,12 +78,19 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
     }
   };
 
-  // Load existing service boundary from Firestore
+  // Load existing service boundary from Firestore (server-first)
   useEffect(() => {
     let isMounted = true;
-    getServiceBoundary()
-      .then((cfg) => {
+    getServiceBoundaryDetailed()
+      .then((res) => {
         if (!isMounted) return;
+        const cfg = res.config;
+        setBoundaryStatus({
+          loaded: true,
+          exists: res.exists,
+          fromServer: res.fromServer,
+          error: res.error
+        });
         setBoundaryConfig(cfg);
         setPoints(cfg.polygon || []);
         if (cfg.center && typeof cfg.center.lat === 'number') {
@@ -89,13 +102,20 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
           setZoomLevel(cfg.zoom);
         }
         setBoundaryName(cfg.name || 'Xizmat ko\'rsatish hududi');
-        setSelectedCity(cfg.city || 'Samarqand shahri');
+        setSelectedCity(cfg.city || DEFAULT_SERVICE_BOUNDARY.city || 'Uzun tumani');
         setIsEnabled(cfg.enabled !== false);
         setNotes(cfg.notes || '');
         setLoading(false);
       })
       .catch((err) => {
         console.error('Failed to load service boundary:', err);
+        if (!isMounted) return;
+        setBoundaryStatus({
+          loaded: true,
+          exists: false,
+          fromServer: false,
+          error: err?.message || 'Yuklashda xatolik'
+        });
         setLoading(false);
       });
 
@@ -175,6 +195,10 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
       leafletMapRef.current = map;
       mapInstance = map;
 
+      map.on('zoomend', () => {
+        setZoomLevel(map.getZoom());
+      });
+
       // Handle map clicks based on current tool mode
       map.on('click', (e: any) => {
         const { lat, lng } = e.latlng;
@@ -244,6 +268,11 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
     const map = leafletMapRef.current;
     const L = (window as any).L;
     if (!map || !L) return;
+
+    const container = map.getContainer?.();
+    if (container) {
+      container.style.cursor = (toolMode === 'draw' || toolMode === 'center' || toolMode === 'test') ? 'crosshair' : 'grab';
+    }
 
     // Clear old polygon
     if (polygonLayerRef.current) {
@@ -320,14 +349,17 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
         });
       });
 
-      // Click to remove vertex in draw or edit mode
+      // Click to remove vertex in edit mode (inline confirm)
       marker.on('click', (e: any) => {
         L.DomEvent.stopPropagation(e);
-        if (toolMode === 'edit' || toolMode === 'draw') {
-          if (confirm(`Nuqta #${index + 1} ni o'chirishni istaysizmi?`)) {
-            setPoints((prev) => prev.filter((_, i) => i !== index));
-            toast.success(`Nuqta #${index + 1} o'chirildi`);
-          }
+        if (toolMode === 'edit') {
+          setPendingConfirm({
+            message: `Nuqta #${index + 1} ni o'chirishni istaysizmi?`,
+            onConfirm: () => {
+              setPoints((prev) => prev.filter((_, i) => i !== index));
+              toast.success(`Nuqta #${index + 1} o'chirildi`);
+            }
+          });
         }
       });
 
@@ -395,9 +427,10 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
       iconAnchor: [18, 18]
     });
 
+    const canDragCenter = toolMode === 'center' || toolMode === 'edit';
     const marker = L.marker([centerPoint.lat, centerPoint.lng], {
       icon: centerIcon,
-      draggable: true,
+      draggable: canDragCenter,
       zIndexOffset: 1000
     }).addTo(map);
 
@@ -413,7 +446,7 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
           Mijoz savat ochganda xarita shu nuqtada markazlashadi.
         </div>
         <div style="font-size:10px;color:#d97706;margin-top:4px;font-weight:700;">
-          💡 Ushbu belgini xaritada surib istalgan joyga qo'yishingiz mumkin!
+          💡 Markazni o'zgartirish uchun "Markaz belgilash" rejimiga o'ting.
         </div>
       </div>
     `);
@@ -429,7 +462,7 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
     });
 
     centerMarkerRef.current = marker;
-  }, [centerPoint]);
+  }, [centerPoint, toolMode]);
 
   // Provider changer
   const changeMapProvider = (providerKey: 'google_hybrid' | 'google_streets' | 'yandex' | 'osm') => {
@@ -479,26 +512,37 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
   };
 
   // Apply City Preset Template
-  const handleSelectCityPreset = (cityId: string) => {
-    const preset = UZBEKISTAN_CITY_PRESETS.find((p) => p.id === cityId);
-    if (!preset) return;
-
-    if (points.length > 0) {
-      if (!confirm(`"${preset.name}" shabloniga o'tishni istaysizmi? Mavjud chizilgan nuqtalar almashtiriladi.`)) {
-        return;
-      }
-    }
-
+  const applyPreset = (preset: CityPreset) => {
     setSelectedCity(preset.name);
     setBoundaryName(`${preset.name} xizmat ko'rsatish hududi`);
     setPoints(preset.starterPolygon);
     setCenterPoint(preset.center);
     setZoomLevel(preset.defaultZoom);
+    setTestResult(null);
+    if (testMarkerRef.current) {
+      testMarkerRef.current.remove();
+      testMarkerRef.current = null;
+    }
 
     if (leafletMapRef.current) {
       leafletMapRef.current.setView([preset.center.lat, preset.center.lng], preset.defaultZoom, { animate: true });
     }
-    toast.success(`"${preset.name}" hududi, markazi va chegara shabloni o'rnatildi!`);
+    toast.success(`"${preset.name}" hududi, markazi va chegara shabloni o'rnatildi! Saqlash tugmasini bosishni unutmang.`);
+  };
+
+  const handleSelectCityPreset = (cityId: string) => {
+    const preset = UZBEKISTAN_CITY_PRESETS.find((p) => p.id === cityId);
+    if (!preset) return;
+
+    if (points.length > 0) {
+      setPendingConfirm({
+        message: `"${preset.name}" shabloniga o'tishni istaysizmi? Mavjud chizilgan nuqtalar almashtiriladi.`,
+        onConfirm: () => applyPreset(preset)
+      });
+      return;
+    }
+
+    applyPreset(preset);
   };
 
   // Set Zone Center from current map view
@@ -537,7 +581,10 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
   // Pan map to current Zone Center
   const handlePanToCenter = () => {
     const map = leafletMapRef.current;
-    if (!map || !centerPoint) return;
+    if (!map || !centerPoint || !Number.isFinite(centerPoint.lat) || !Number.isFinite(centerPoint.lng)) {
+      toast.error('Zona markazi koordinatalari noto\'g\'ri');
+      return;
+    }
     map.setView([centerPoint.lat, centerPoint.lng], zoomLevel, { animate: true });
     toast.success(`🎯 Xarita zona markaziga qaratildi!`);
   };
@@ -546,8 +593,12 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
   const handleFitBounds = () => {
     const map = leafletMapRef.current;
     const L = (window as any).L;
-    if (!map || !L || points.length < 2) {
-      toast.error('Kamida 2 ta nuqta kerak');
+    if (!map || !L || points.length === 0) {
+      toast.error('Xaritada nuqtalar yo\'q');
+      return;
+    }
+    if (points.length === 1) {
+      map.setView([points[0].lat, points[0].lng], 15, { animate: true });
       return;
     }
     const latLngs = points.map((p) => [p.lat, p.lng]);
@@ -572,9 +623,13 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
         setLocating(false);
         toast.success('Hozirgi turgan joyingizga o\'tildi! 📍');
       },
-      () => {
+      (err) => {
         setLocating(false);
-        toast.error('GPS joylashuvni aniqlab bo\'lmadi');
+        if (err?.code === 1) {
+          toast.error('Brauzerda GPS joylashuv ruxsati berilmagan');
+        } else {
+          toast.error('GPS joylashuvni aniqlab bo\'lmadi');
+        }
       },
       { enableHighAccuracy: true, timeout: 8000 }
     );
@@ -590,15 +645,19 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
   // Clear all points
   const handleClearAll = () => {
     if (points.length === 0) return;
-    if (confirm('Barcha chegara nuqtalarini tozalashni tasdiqlaysizmi?')) {
-      setPoints([]);
-      setTestResult(null);
-      if (testMarkerRef.current) {
-        testMarkerRef.current.remove();
-        testMarkerRef.current = null;
+    setPendingConfirm({
+      message: 'Barcha chegara nuqtalarini tozalashni tasdiqlaysizmi?',
+      onConfirm: () => {
+        setPoints([]);
+        setTestResult(null);
+        if (testMarkerRef.current) {
+          testMarkerRef.current.remove();
+          testMarkerRef.current = null;
+        }
+        setToolMode('draw');
+        toast.success('Xarita tozalandi! Endi xaritaga bosib 0 dan yangi nuqtalar belgilashingiz mumkin.');
       }
-      toast.success('Xarita tozalandi. Endi yangi nuqtalar belgilashingiz mumkin.');
-    }
+    });
   };
 
   // Save Service Boundary to Firestore
@@ -615,7 +674,7 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
 
     setSaving(true);
     try {
-      const zoom = zoomLevel || (leafletMapRef.current ? leafletMapRef.current.getZoom() : 13);
+      const zoom = leafletMapRef.current ? leafletMapRef.current.getZoom() : (zoomLevel || 13);
 
       const newConfig: ServiceBoundaryConfig = {
         name: boundaryName.trim(),
@@ -631,11 +690,12 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
 
       await updateServiceBoundary(newConfig);
       setBoundaryConfig(newConfig);
-      toast.success('Servis xaritasi va xizmat chegarasi muvaffaqiyatli saqlandi! 🎉');
+      setBoundaryStatus({ loaded: true, exists: true, fromServer: true });
+      toast.success('Servis xaritasi va xizmat chegarasi serverga muvaffaqiyatli saqlandi! 🎉');
       if (onSaved) onSaved();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error saving boundary:', err);
-      toast.error('Chegarani saqlashda xatolik yuz berdi');
+      toast.error(`Chegarani saqlashda xatolik: ${err?.message || 'Ruxsat yoki tarmoq xatosi'}`);
     } finally {
       setSaving(false);
     }
@@ -714,6 +774,114 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
           </button>
         </div>
       </div>
+
+      {/* Warning Banner when DB has no saved boundary or load error */}
+      {boundaryStatus.loaded && (!boundaryStatus.exists || boundaryStatus.error) && (
+        <div style={{
+          background: boundaryStatus.error ? 'rgba(239, 68, 68, 0.14)' : 'rgba(245, 158, 11, 0.14)',
+          border: boundaryStatus.error ? '1px solid rgba(239, 68, 68, 0.45)' : '1px solid rgba(245, 158, 11, 0.45)',
+          borderRadius: 12,
+          padding: '12px 16px',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 12,
+          color: boundaryStatus.error ? '#fecaca' : '#fde68a',
+          fontSize: 12,
+          lineHeight: 1.5
+        }}>
+          <AlertTriangle size={20} style={{ flexShrink: 0 }} />
+          <div>
+            {boundaryStatus.error ? (
+              <>
+                <strong>Serverdan o'qishda xatolik:</strong> {boundaryStatus.error}. Hozircha faqat standart namuna ko'rsatilmoqda — saqlashdan oldin internet va ulanishni tekshiring.
+              </>
+            ) : (
+              <>
+                <strong>Diqqat:</strong> Joriy ma'lumotlar bazasida (<code>settings/service_boundary</code>) hali xizmat hududi saqlanmagan! Hozir xaritada standart namuna (<code>{DEFAULT_SERVICE_BOUNDARY.city}</code>) ko'rsatilmoqda. O'zingizning shahar hududingizni belgilab <strong>"Chegara va Markazni Saqlash"</strong> tugmasini bosing.
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Centered Confirmation Modal (replaces window.confirm and stays visible regardless of scroll) */}
+      {pendingConfirm && (
+        <div
+          onClick={() => setPendingConfirm(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            background: 'rgba(2, 6, 23, 0.72)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: 420,
+              background: '#0f172a',
+              border: '1.5px solid #f59e0b',
+              borderRadius: 16,
+              padding: 20,
+              boxShadow: '0 20px 45px rgba(0, 0, 0, 0.7)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 16
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
+              <AlertTriangle size={22} color="#f59e0b" style={{ flexShrink: 0, marginTop: 2 }} />
+              <div style={{ fontSize: 14, fontWeight: 700, color: '#f8fafc', lineHeight: 1.5 }}>
+                {pendingConfirm.message}
+              </div>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+              <button
+                type="button"
+                onClick={() => setPendingConfirm(null)}
+                style={{
+                  background: '#334155',
+                  color: '#e2e8f0',
+                  border: 'none',
+                  borderRadius: 8,
+                  padding: '8px 16px',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  cursor: 'pointer'
+                }}
+              >
+                Bekor qilish
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = pendingConfirm.onConfirm;
+                  setPendingConfirm(null);
+                  fn();
+                }}
+                style={{
+                  background: '#d97706',
+                  color: '#ffffff',
+                  border: 'none',
+                  borderRadius: 8,
+                  padding: '8px 16px',
+                  fontSize: 12,
+                  fontWeight: 800,
+                  cursor: 'pointer'
+                }}
+              >
+                Ha, tasdiqlayman
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Main Grid: Left Controls & Right Map */}
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(300px, 360px) 1fr', gap: 16 }}>
@@ -800,7 +968,7 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
               </label>
               <select
                 onChange={(e) => handleSelectCityPreset(e.target.value)}
-                defaultValue=""
+                value=""
                 style={{
                   width: '100%',
                   background: '#1e293b',
@@ -1054,7 +1222,30 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
               🛠️ Xarita Asboblari
             </h3>
 
-            {/* Mode Switch Buttons (4-way) */}
+            {/* Mode Switch Buttons */}
+            <button
+              type="button"
+              onClick={() => setToolMode('view')}
+              style={{
+                background: toolMode === 'view' ? '#0f766e' : '#1e293b',
+                color: toolMode === 'view' ? '#ffffff' : '#94a3b8',
+                border: toolMode === 'view' ? '1.5px solid #2dd4bf' : '1px solid #334155',
+                borderRadius: 8,
+                padding: '8px 10px',
+                fontSize: 11,
+                fontWeight: 800,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6
+              }}
+              title="Xaritani xavfsiz ko'rish va surish (tasodifiy nuqta qo'shilmaydi)"
+            >
+              <Eye size={15} />
+              <span>Ko'rish / Surish (Xavfsiz)</span>
+            </button>
+
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
               <button
                 type="button"
@@ -1159,6 +1350,9 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
               color: '#cbd5e1',
               lineHeight: 1.4
             }}>
+              {toolMode === 'view' && (
+                <span>👁️ <strong>Ko'rish rejimi:</strong> Xaritani bemalol suring va kattalashtiring — tasodifiy bosishlar chegarani o'zgartirmaydi.</span>
+              )}
               {toolMode === 'draw' && (
                 <span>📍 <strong>Nuqta chizish:</strong> Xaritaning istalgan joyiga bosib yangi nuqta qo'shing. Nuqtalar avtomatik birlashib egri maydon hosil qiladi.</span>
               )}
@@ -1224,6 +1418,7 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
               type="button"
               onClick={handleClearAll}
               disabled={points.length === 0}
+              title={points.length === 0 ? "Tozalash uchun nuqtalar mavjud emas" : "Barcha chegara nuqtalarini o'chirib 0 dan chizish"}
               style={{
                 background: 'rgba(239, 68, 68, 0.1)',
                 color: points.length > 0 ? '#ef4444' : '#64748b',
@@ -1509,7 +1704,7 @@ export const ServiceSystemMap: React.FC<ServiceSystemMapProps> = ({ onSaved }) =
               gap: 6
             }}>
               <span>💡</span>
-              <span>Rejim: <strong>{toolMode === 'draw' ? 'Nuqta qo\'shish (bosish)' : toolMode === 'edit' ? 'Surib tahrirlash' : 'Sinov'}</strong>. Jami {points.length} ta nuqta.</span>
+              <span>Rejim: <strong>{toolMode === 'view' ? "Ko'rish (Xavfsiz)" : toolMode === 'draw' ? "Nuqta qo'shish (bosish)" : toolMode === 'edit' ? 'Surib tahrirlash' : toolMode === 'center' ? 'Markaz belgilash' : 'Sinov'}</strong>. Jami {points.length} ta nuqta.</span>
             </div>
           </div>
 

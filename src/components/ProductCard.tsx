@@ -16,6 +16,11 @@ interface ProductCardProps {
 const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0, onClick, storeId }) => {
   const { user } = useAuth();
   const { items, addItem, incrementItem, decrementItem } = useCart();
+  const [imgError, setImgError] = React.useState(false);
+
+  React.useEffect(() => {
+    setImgError(false);
+  }, [product.imageUrl]);
 
   const getTypeLabel = (type: string) => {
     switch (type) {
@@ -95,8 +100,13 @@ const ProductCard: React.FC<ProductCardProps> = ({ product, index = 0, onClick, 
     >
       {/* Image */}
       <div className="product-card-image" style={{ opacity: isAvailable ? 1 : 0.85 }}>
-        {product.imageUrl ? (
-          <img src={product.imageUrl} alt={product.name} loading="lazy" />
+        {product.imageUrl && !imgError ? (
+          <img
+            src={product.imageUrl}
+            alt={product.name}
+            loading="lazy"
+            onError={() => setImgError(true)}
+          />
         ) : (
           <div className="product-card-image-placeholder">
             <ImageIcon size={40} />
