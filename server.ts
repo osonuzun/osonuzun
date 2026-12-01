@@ -297,11 +297,13 @@ async function startServer() {
 
       const data = (await tgRes.json().catch(() => null)) as {
         ok?: boolean;
+        description?: string;
         result?: { message_id?: number; chat?: { id?: number | string } };
       } | null;
 
       if (!tgRes.ok || !data?.ok) {
-        res.status(502).json({ success: false });
+        console.warn('Telegram sendMessage failed:', tgRes.status, data?.description || 'unknown error');
+        res.status(502).json({ success: false, error: data?.description || 'Telegram sendMessage failed' });
         return;
       }
 
@@ -310,7 +312,8 @@ async function startServer() {
         messageId: data.result?.message_id,
         chatId: data.result?.chat?.id ? String(data.result.chat.id) : chatId,
       });
-    } catch {
+    } catch (err) {
+      console.warn('Telegram sendMessage network error:', err instanceof Error ? err.message : 'unknown');
       res.status(502).json({ success: false });
     }
   });
@@ -365,12 +368,14 @@ async function startServer() {
           res.json({ success: true, alreadyDeleted: true });
           return;
         }
-        res.status(502).json({ success: false });
+        console.warn('Telegram deleteMessage failed:', tgRes.status, data?.description || 'unknown error');
+        res.status(502).json({ success: false, error: data?.description || 'Telegram deleteMessage failed' });
         return;
       }
 
       res.json({ success: true });
-    } catch {
+    } catch (err) {
+      console.warn('Telegram deleteMessage network error:', err instanceof Error ? err.message : 'unknown');
       res.status(502).json({ success: false });
     }
   });

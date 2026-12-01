@@ -19,6 +19,7 @@ import {
   limit,
   startAfter,
   deleteField,
+  FieldValue,
   QueryDocumentSnapshot,
   DocumentData
 } from 'firebase/firestore';
@@ -66,13 +67,13 @@ export const cleanForInsert = (data: Record<string, any>): Record<string, any> =
 export const cleanDeep = (obj: any): any => {
   if (obj === null || obj === undefined) return null;
   if (typeof obj !== 'object') return obj;
-  if (obj instanceof Date) return obj;
+  if (obj instanceof Date || obj instanceof Timestamp || obj instanceof FieldValue) return obj;
+  // Fallback check for Firestore FieldValue objects across bundled/minified builds
+  if (typeof obj._methodName === 'string') {
+    return obj;
+  }
   if (Array.isArray(obj)) {
     return obj.map(item => cleanDeep(item));
-  }
-  // Check for Firestore FieldValue objects (like serverTimestamp, deleteField, increment)
-  if (obj.constructor && obj.constructor.name === 'FieldValue') {
-    return obj;
   }
   const res: Record<string, any> = {};
   for (const key of Object.keys(obj)) {
@@ -111,6 +112,24 @@ export const toSafeDate = (val: any): Date | undefined => {
     return isNaN(d.getTime()) ? undefined : d;
   }
   return undefined;
+};
+
+const parseCustomOrderIdDate = (orderId?: string): Date | undefined => {
+  if (!orderId) return undefined;
+  const m = /^(\d{2})(\d{2})(\d{2})-\d{4}(\d{2})(\d{2})(\d{2})$/.exec(String(orderId).trim());
+  if (!m) return undefined;
+  const d = new Date(2000 + Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]));
+  return isNaN(d.getTime()) ? undefined : d;
+};
+
+export const resolveOrderCreatedAt = (data: any, orderId?: string): Date | undefined => {
+  return (
+    toSafeDate(data?.createdAt) ||
+    toSafeDate(data?.pricingSnapshotDate) ||
+    parseCustomOrderIdDate(orderId || data?.id) ||
+    toSafeDate(data?.acceptedAt) ||
+    toSafeDate(data?.deliveredAt)
+  );
 };
 
 // Helper to keep local storage user profiles list in sync
@@ -1162,34 +1181,35 @@ export const createOrder = async (order: Omit<Order, 'createdAt'> & { id?: strin
     items: Array.isArray(order.items) ? order.items : [],
     status: order.status || 'pending',
     paymentMethod: order.paymentMethod || 'cash',
-    createdAt: serverTimestamp()
   });
 
   const docRef = doc(db, 'orders', customId);
-  await setDoc(docRef, cleanOrderPayload);
+  await setDoc(docRef, {
+    ...cleanOrderPayload,
+    createdAt: serverTimestamp(),
+  });
 
-  // Automatically trigger privacy-safe Telegram group notification
+  // Automatically trigger privacy-safe Telegram group notification and await completion (timeout-guarded)
   try {
-    sendTelegramNewOrderAlert({
+    const tgRes = await sendTelegramNewOrderAlert({
       orderId: customId,
       storeName: finalStoreName,
       totalAmount: order.totalPrice || 0,
       paymentMethod: order.paymentMethod || 'cash',
-    }).then(async (tgRes) => {
-      if (tgRes && tgRes.success && tgRes.messageId) {
-        try {
-          await updateDoc(docRef, {
-            telegramMessageId: tgRes.messageId,
-            ...(tgRes.chatId ? { telegramChatId: String(tgRes.chatId) } : {}),
-            telegramDeleted: false,
-          });
-          // Re-check immediately in case the order was already accepted or cancelled while sending
-          await checkAndDeleteTelegramOrderPost(customId);
-        } catch (e) {
-          console.warn('Failed to save telegramMessageId to order:', e);
-        }
+    });
+    if (tgRes && tgRes.success && tgRes.messageId) {
+      try {
+        await updateDoc(docRef, {
+          telegramMessageId: tgRes.messageId,
+          ...(tgRes.chatId ? { telegramChatId: String(tgRes.chatId) } : {}),
+          telegramDeleted: false,
+        });
+        // Re-check immediately in case the order was already accepted or cancelled while sending
+        await checkAndDeleteTelegramOrderPost(customId);
+      } catch (e) {
+        console.warn('Failed to save telegramMessageId to order:', e);
       }
-    }).catch(err => console.warn('Telegram notification trigger warning:', err));
+    }
   } catch (tgErr) {
     console.warn('Telegram notification error:', tgErr);
   }
@@ -1243,13 +1263,20 @@ export const checkAndDeleteTelegramOrderPost = async (
 };
 
 export const getOrders = async (): Promise<Order[]> => {
-  const q = query(collection(db, 'orders'), orderBy('createdAt', 'desc'));
+  const q = query(collection(db, 'orders'));
   const snapshot = await getDocs(q);
-  return snapshot.docs.map(d => ({
-    id: d.id,
-    ...d.data(),
-    createdAt: toSafeDate(d.data().createdAt)
-  })) as Order[];
+  const orders = snapshot.docs.map(d => {
+    const data = d.data();
+    return {
+      id: d.id,
+      ...data,
+      createdAt: resolveOrderCreatedAt(data, d.id),
+      acceptedAt: toSafeDate(data.acceptedAt),
+      deliveredAt: toSafeDate(data.deliveredAt),
+    };
+  }) as Order[];
+  orders.sort((a, b) => ((toSafeDate(b.createdAt)?.getTime()) ?? 0) - ((toSafeDate(a.createdAt)?.getTime()) ?? 0));
+  return orders;
 };
 
 export const getOrderById = async (orderId: string): Promise<Order | null> => {
@@ -1260,7 +1287,7 @@ export const getOrderById = async (orderId: string): Promise<Order | null> => {
   return {
     id: snap.id,
     ...data,
-    createdAt: toSafeDate(data.createdAt) || new Date(),
+    createdAt: resolveOrderCreatedAt(data, snap.id),
     acceptedAt: toSafeDate(data.acceptedAt),
     deliveredAt: toSafeDate(data.deliveredAt),
   } as Order;
@@ -1285,7 +1312,7 @@ export const getRecentOrders = async (days: number): Promise<Order[]> => {
   try {
     const all = await getOrders();
     return all.filter(o => {
-      const time = toSafeDate(o.createdAt)?.getTime() || Date.now();
+      const time = resolveOrderCreatedAt(o, o.id)?.getTime() ?? 0;
       const isActive = o.status !== 'delivered' && o.status !== 'cancelled' && o.status !== 'purged';
       return isActive || time >= cutoffTime;
     });
@@ -1303,7 +1330,7 @@ export const subscribeAllOrders = (callback: (orders: Order[]) => void) => {
       return {
         id: d.id,
         ...data,
-        createdAt: toSafeDate(data.createdAt) || new Date(),
+        createdAt: resolveOrderCreatedAt(data, d.id),
         acceptedAt: toSafeDate(data.acceptedAt),
         deliveredAt: toSafeDate(data.deliveredAt),
       };
@@ -1328,7 +1355,7 @@ export const subscribeRecentOrders = (days: number, callback: (orders: Order[]) 
       return {
         id: d.id,
         ...data,
-        createdAt: toSafeDate(data.createdAt) || new Date(),
+        createdAt: resolveOrderCreatedAt(data, d.id),
         acceptedAt: toSafeDate(data.acceptedAt),
         deliveredAt: toSafeDate(data.deliveredAt),
       };
@@ -1337,7 +1364,7 @@ export const subscribeRecentOrders = (days: number, callback: (orders: Order[]) 
     orders.sort((a, b) => ((toSafeDate(b.createdAt)?.getTime()) ?? 0) - ((toSafeDate(a.createdAt)?.getTime()) ?? 0));
     
     const filtered = orders.filter(o => {
-      const time = toSafeDate(o.createdAt)?.getTime() || Date.now();
+      const time = resolveOrderCreatedAt(o, o.id)?.getTime() ?? 0;
       const isActive = o.status !== 'delivered' && o.status !== 'cancelled' && o.status !== 'purged';
       return isActive || time >= cutoffTime;
     });
@@ -1364,11 +1391,14 @@ export const getPendingOrders = (callback: (orders: Order[]) => void) => {
     where('status', '==', 'pending')
   );
   return onSnapshot(q, (snapshot) => {
-    const orders = snapshot.docs.map(d => ({
-      id: d.id,
-      ...d.data(),
-      createdAt: toSafeDate(d.data().createdAt)
-    })) as Order[];
+    const orders = snapshot.docs.map(d => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        createdAt: resolveOrderCreatedAt(data, d.id)
+      };
+    }) as Order[];
     orders.sort((a, b) => ((toSafeDate(b.createdAt)?.getTime()) ?? 0) - ((toSafeDate(a.createdAt)?.getTime()) ?? 0));
     callback(orders);
   }, (err) => {
@@ -1382,11 +1412,14 @@ export const getCourierOrders = (courierId: string, callback: (orders: Order[]) 
     where('courierId', '==', courierId)
   );
   return onSnapshot(q, (snapshot) => {
-    const orders = snapshot.docs.map(d => ({
-      id: d.id,
-      ...d.data(),
-      createdAt: toSafeDate(d.data().createdAt)
-    })) as Order[];
+    const orders = snapshot.docs.map(d => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        createdAt: resolveOrderCreatedAt(data, d.id)
+      };
+    }) as Order[];
     // Only show active orders, sorted by date
     const active = orders
       .filter(o => o.status === 'accepted' || o.status === 'picked_up')
@@ -1403,11 +1436,14 @@ export const getUserOrders = (userId: string, callback: (orders: Order[]) => voi
     where('userId', '==', userId)
   );
   return onSnapshot(q, (snapshot) => {
-    const orders = snapshot.docs.map(d => ({
-      id: d.id,
-      ...d.data(),
-      createdAt: toSafeDate(d.data().createdAt)
-    })) as Order[];
+    const orders = snapshot.docs.map(d => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        createdAt: resolveOrderCreatedAt(data, d.id)
+      };
+    }) as Order[];
     // Sort client-side to avoid composite index
     orders.sort((a, b) => ((toSafeDate(b.createdAt)?.getTime()) ?? 0) - ((toSafeDate(a.createdAt)?.getTime()) ?? 0));
     callback(orders);
@@ -1426,11 +1462,9 @@ export const updateOrderStatus = async (
     ...extra
   });
 
-  // Check if both courier and store have accepted, and delete telegram alert post
+  // Check if both courier and store have accepted (or order closed), and delete telegram alert post
   try {
-    checkAndDeleteTelegramOrderPost(orderId, { status, ...extra }).catch(err =>
-      console.warn('checkAndDeleteTelegramOrderPost warning:', err)
-    );
+    await checkAndDeleteTelegramOrderPost(orderId, { status, ...extra });
   } catch (e) {
     console.warn('Telegram post delete trigger warning:', e);
   }
@@ -1707,11 +1741,9 @@ export const updateOrderPreparationStatus = async (
   }
   await updateDoc(docRef, updateData);
 
-  // Check if both courier and store have accepted, and delete telegram alert post
+  // Check if both courier and store have accepted (or order closed), and delete telegram alert post
   try {
-    checkAndDeleteTelegramOrderPost(orderId, updateData).catch(err =>
-      console.warn('checkAndDeleteTelegramOrderPost warning:', err)
-    );
+    await checkAndDeleteTelegramOrderPost(orderId, updateData);
   } catch (e) {
     console.warn('Telegram post delete trigger warning:', e);
   }

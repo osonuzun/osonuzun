@@ -12,8 +12,9 @@ import {
 import { auth } from './config';
 
 export const ensureAuth = async (): Promise<User | null> => {
-  if (auth.currentUser) return auth.currentUser;
   try {
+    await auth.authStateReady();
+    if (auth.currentUser) return auth.currentUser;
     const cred = await signInAnonymously(auth);
     return cred.user;
   } catch (err) {

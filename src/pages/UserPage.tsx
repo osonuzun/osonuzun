@@ -4,7 +4,7 @@ import { LogOut, ShoppingCart, Clock, CheckCircle, MapPin, Bike, Settings, Star,
 import { useAuth } from '../App';
 import { useCart } from '../context/CartContext';
 import { logoutUser, updateUserEmail, updateUserPassword, updateUserDisplayName } from '../firebase/auth';
-import { getProductsByStore, getUserOrders, sendMessage, subscribeToMessages, subscribeToChats, markChatRead, getStores, updateOrderRating, getUserProfiles, defaultStoresList, getCategories, updateUserProfile, isPhoneRegistered, subscribeStores } from '../firebase/firestore';
+import { getProductsByStore, getUserOrders, resolveOrderCreatedAt, sendMessage, subscribeToMessages, subscribeToChats, markChatRead, getStores, updateOrderRating, getUserProfiles, defaultStoresList, getCategories, updateUserProfile, isPhoneRegistered, subscribeStores } from '../firebase/firestore';
 import ProductCard from '../components/ProductCard';
 import BannerSlider from '../components/BannerSlider';
 import StoresSection, { isStoreOpen } from '../components/StoresSection';
@@ -862,14 +862,8 @@ const UserPage: React.FC = () => {
                     if (orderFilterTab === 'closed') return isClosed;
                     return true;
                   }).sort((a, b) => {
-                    const isClosedA = a.status === 'delivered' || a.status === 'cancelled';
-                    const isClosedB = b.status === 'delivered' || b.status === 'cancelled';
-
-                    if (isClosedA && !isClosedB) return 1;
-                    if (!isClosedA && isClosedB) return -1;
-
-                    const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-                    const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+                    const timeA = resolveOrderCreatedAt(a, a.id)?.getTime() ?? 0;
+                    const timeB = resolveOrderCreatedAt(b, b.id)?.getTime() ?? 0;
                     return timeB - timeA;
                   });
 

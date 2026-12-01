@@ -9512,18 +9512,29 @@ const AdminPage: React.FC = () => {
                         if (orderFilter === 'purged') return o.status === 'purged';
                         return true;
                       }).sort((a, b) => {
-                        const isInactiveA = a.status === 'delivered' || a.status === 'cancelled' || a.status === 'purged';
-                        const isInactiveB = b.status === 'delivered' || b.status === 'cancelled' || b.status === 'purged';
-
-                        if (isInactiveA && !isInactiveB) return 1;
-                        if (!isInactiveA && isInactiveB) return -1;
-
-                        const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-                        const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-                        return timeB - timeA;
+                        const getOrderTime = (order: Order): number => {
+                          const raw: any = order.createdAt || order.pricingSnapshotDate || order.deliveredAt || order.acceptedAt;
+                          if (!raw) return 0;
+                          if (raw instanceof Date) return isNaN(raw.getTime()) ? 0 : raw.getTime();
+                          if (typeof raw?.toDate === 'function') {
+                            const d = raw.toDate();
+                            return d instanceof Date && !isNaN(d.getTime()) ? d.getTime() : 0;
+                          }
+                          if (typeof raw === 'object' && ('seconds' in raw || '_seconds' in raw)) {
+                            const sec = Number(raw.seconds ?? raw._seconds ?? 0);
+                            return Number.isFinite(sec) ? sec * 1000 : 0;
+                          }
+                          const parsed = new Date(raw).getTime();
+                          return Number.isFinite(parsed) ? parsed : 0;
+                        };
+                        return getOrderTime(b) - getOrderTime(a);
                       }).map(o => {
                         const st = statusLabels[o.status] || { label: o.status, color: '#38bdf8', bg: 'rgba(56,189,248,0.12)' };
                         const secondPhone = o.userPhone2 || (o.accountPhone && o.accountPhone !== o.userPhone ? o.accountPhone : null);
+                        const orderStore = stores.find(s => String(s.id) === String(o.storeId) || (s.kodi && String(s.kodi) === String(o.storeId)));
+                        const itemStoreId = o.items?.find(i => i.storeId)?.storeId;
+                        const itemStore = itemStoreId ? stores.find(s => String(s.id) === String(itemStoreId)) : null;
+                        const orderStoreName = orderStore?.name || o.storeName || itemStore?.name || o.items?.[0]?.storeName || "Do'kon";
                         return (
                           <tr
                             key={o.id}
@@ -9532,11 +9543,16 @@ const AdminPage: React.FC = () => {
                             style={{ cursor: 'pointer', transition: 'background-color 0.2s' }}
                             title="Batafsil ma'lumotni ko'rish uchun bosing"
                           >
-                            {/* 1. ID */}
+                            {/* 1. ID va Do'kon nomi */}
                             <td>
-                              <span style={{ fontSize: 12, fontWeight: 800, fontFamily: 'monospace', color: '#38bdf8', background: 'rgba(56,189,248,0.12)', border: '1px solid rgba(56,189,248,0.3)', padding: '4px 8px', borderRadius: 6, display: 'inline-block', whiteSpace: 'nowrap' }}>
-                                #{formatOrderId(o)}
-                              </span>
+                              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
+                                <span style={{ fontSize: 12, fontWeight: 800, fontFamily: 'monospace', color: '#38bdf8', background: 'rgba(56,189,248,0.12)', border: '1px solid rgba(56,189,248,0.3)', padding: '4px 8px', borderRadius: 6, display: 'inline-block', whiteSpace: 'nowrap' }}>
+                                  #{formatOrderId(o)}
+                                </span>
+                                <span style={{ fontSize: 11.5, fontWeight: 600, color: '#cbd5e1', whiteSpace: 'nowrap' }}>
+                                  🏬 {orderStoreName}
+                                </span>
+                              </div>
                             </td>
 
                             {/* 2. Mijoz Ismi (Qabul qiluvchi ismi) */}

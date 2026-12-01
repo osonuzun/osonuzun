@@ -30,6 +30,8 @@ export interface TelegramBotStatusResult {
   error?: string;
 }
 
+const REQUEST_TIMEOUT_MS = 6000;
+
 async function getAuthHeaders(): Promise<Record<string, string> | null> {
   try {
     const user = await ensureAuth();
@@ -44,6 +46,57 @@ async function getAuthHeaders(): Promise<Record<string, string> | null> {
     console.warn('Failed to acquire auth token for Telegram proxy:', error);
     return null;
   }
+}
+
+async function fetchProxyJson(
+  url: string,
+  options: RequestInit,
+  retries = 1
+): Promise<{ ok: boolean; status: number; data: any }> {
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
+    try {
+      const response = await fetch(url, {
+        ...options,
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      const contentType = response.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        console.warn(
+          `Telegram proxy ${url} returned non-JSON (${response.status}). Backend server.ts may not be running on this host.`
+        );
+        return { ok: false, status: response.status, data: null };
+      }
+
+      const data = await response.json().catch(() => null);
+      if (response.ok) {
+        return { ok: true, status: response.status, data };
+      }
+
+      // Retry only on transient 5xx responses
+      if (response.status >= 500 && attempt < retries) {
+        await new Promise((r) => setTimeout(r, 600));
+        continue;
+      }
+
+      return { ok: false, status: response.status, data };
+    } catch (err) {
+      clearTimeout(timer);
+      lastError = err;
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 600));
+      }
+    }
+  }
+
+  console.warn(`Telegram proxy request failed (${url}):`, lastError);
+  return { ok: false, status: 0, data: null };
 }
 
 /**
@@ -63,7 +116,7 @@ export async function sendTelegramNewOrderAlert({
       return { success: false };
     }
 
-    const response = await fetch('/api/telegram/send-order', {
+    const { ok, status, data } = await fetchProxyJson('/api/telegram/send-order', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -74,9 +127,8 @@ export async function sendTelegramNewOrderAlert({
       }),
     });
 
-    const data = await response.json().catch(() => null);
-    if (!response.ok || !data?.success) {
-      console.warn('Telegram proxy send error:', data?.error || response.status);
+    if (!ok || !data?.success) {
+      console.warn('Telegram proxy send error:', data?.error || status);
       return { success: false };
     }
 
@@ -106,7 +158,7 @@ export async function deleteTelegramOrderAlert(
       return false;
     }
 
-    const response = await fetch('/api/telegram/delete-order', {
+    const { ok, status, data } = await fetchProxyJson('/api/telegram/delete-order', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -115,9 +167,8 @@ export async function deleteTelegramOrderAlert(
       }),
     });
 
-    const data = await response.json().catch(() => null);
-    if (!response.ok || !data?.success) {
-      console.warn('Telegram proxy delete error:', data?.error || response.status);
+    if (!ok || !data?.success) {
+      console.warn('Telegram proxy delete error:', data?.error || status);
       return false;
     }
 
@@ -136,11 +187,10 @@ export async function getTelegramBotStatus(): Promise<TelegramBotStatusResult | 
     const headers = await getAuthHeaders();
     if (!headers) return null;
 
-    const response = await fetch('/api/telegram/status', {
+    const { data } = await fetchProxyJson('/api/telegram/status', {
       method: 'GET',
       headers,
-    });
-    const data = await response.json().catch(() => null);
+    }, 0);
     return data as TelegramBotStatusResult | null;
   } catch (error) {
     console.warn('Failed to fetch Telegram bot status:', error);
