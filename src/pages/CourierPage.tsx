@@ -414,13 +414,17 @@ const CourierPage: React.FC = () => {
     return () => unsub();
   }, [session]);
 
-  // Keep selectedOrder state synced with allOrders in real-time (e.g. store sets status to 'ready')
+  // Keep selectedOrder and newOrderAlert synced with allOrders in real-time
   useEffect(() => {
     if (selectedOrder) {
       const updated = allOrders.find(o => o.id === selectedOrder.id);
       if (updated) {
         setSelectedOrder(updated);
       }
+    }
+    if (newOrderAlert) {
+      const updatedAlert = allOrders.find(o => o.id === newOrderAlert.id);
+      setNewOrderAlert(updatedAlert || null);
     }
   }, [allOrders]);
 
@@ -854,7 +858,8 @@ const CourierPage: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                setSelectedOrder(newOrderAlert);
+                const latestOrder = (newOrderAlert.id && allOrders.find(o => o.id === newOrderAlert.id)) || newOrderAlert;
+                setSelectedOrder(latestOrder);
                 setNewOrderAlert(null);
                 stopOrderAlert();
               }}

@@ -569,6 +569,16 @@ const StorePage: React.FC = () => {
         const updated = myStoreOrders.find(o => o.id === prev.id);
         return updated || prev;
       });
+      setNewOrderAlert(prev => {
+        if (!prev || !prev.id) return null;
+        const updated = myStoreOrders.find(o => o.id === prev.id);
+        return updated || null;
+      });
+      setCashConfirmModalOrder(prev => {
+        if (!prev || !prev.id) return null;
+        const updated = myStoreOrders.find(o => o.id === prev.id);
+        return updated || null;
+      });
       setLoading(false);
     });
 
@@ -832,7 +842,8 @@ const StorePage: React.FC = () => {
             <button
               type="button"
               onClick={() => {
-                setSelectedOrder(newOrderAlert);
+                const latestOrder = (newOrderAlert.id && allOrders.find(o => o.id === newOrderAlert.id)) || newOrderAlert;
+                setSelectedOrder(latestOrder);
                 setNewOrderAlert(null);
                 stopOrderNotificationSound();
               }}
@@ -2210,12 +2221,13 @@ const StorePage: React.FC = () => {
 
       {/* ORDER DETAILS MODAL */}
       {selectedOrder && (() => {
-        const orderCat = getOrderCategory(selectedOrder);
-        const isCancelled = selectedOrder.status === 'cancelled' || orderCat === 'cancelled';
+        const liveOrder = (selectedOrder.id && allOrders.find(o => o.id === selectedOrder.id)) || selectedOrder;
+        const orderCat = getOrderCategory(liveOrder);
+        const isCancelled = liveOrder.status === 'cancelled' || orderCat === 'cancelled';
         const isClosed = orderCat === 'yopilgan' || isCancelled;
-        const isAwaitingPayment = selectedOrder.paymentMethod === 'card' && selectedOrder.status === 'awaiting_payment';
-        const isAccepted = selectedOrder.preparationStatus === 'preparing' || selectedOrder.preparationStatus === 'ready';
-        const isReady = selectedOrder.preparationStatus === 'ready';
+        const isAwaitingPayment = liveOrder.paymentMethod === 'card' && liveOrder.status === 'awaiting_payment';
+        const isAccepted = liveOrder.preparationStatus === 'preparing' || liveOrder.preparationStatus === 'ready';
+        const isReady = liveOrder.preparationStatus === 'ready';
 
         return (
           <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 12 }}>
@@ -2224,7 +2236,7 @@ const StorePage: React.FC = () => {
               <div style={{ borderBottom: '1px solid #e2e8f0', paddingBottom: 12, marginBottom: 16 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                   <h3 style={{ fontSize: 16, fontWeight: 800, color: '#0f172a', margin: 0, fontFamily: 'monospace' }}>
-                    Buyurtma ID #{selectedOrder.id}
+                    Buyurtma ID #{liveOrder.id}
                   </h3>
                   <button
                     onClick={() => setSelectedOrder(null)}
@@ -2235,16 +2247,16 @@ const StorePage: React.FC = () => {
                 </div>
 
                 <div style={{ fontSize: 12, color: '#64748b', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, background: '#f8fafc', padding: '8px 12px', borderRadius: 8, border: '1px solid #e2e8f0' }}>
-                  <span>🕒 Vaqt: <strong style={{ color: '#0f172a' }}>{selectedOrder.createdAt ? new Date(selectedOrder.createdAt).toLocaleString('uz-UZ') : 'Hozirgina'}</strong></span>
-                  <span>👤 Mijoz: <strong style={{ color: '#0284c7' }}>{selectedOrder.userName || 'Mijoz'}</strong></span>
+                  <span>🕒 Vaqt: <strong style={{ color: '#0f172a' }}>{liveOrder.createdAt ? new Date(liveOrder.createdAt).toLocaleString('uz-UZ') : 'Hozirgina'}</strong></span>
+                  <span>👤 Mijoz: <strong style={{ color: '#0284c7' }}>{liveOrder.userName || 'Mijoz'}</strong></span>
                   {(() => {
-                    const courierText = selectedOrder.courierName || selectedOrder.courierUsername || (selectedOrder.courierId ? 'Kuryer biriktirilgan' : null);
+                    const courierText = liveOrder.courierName || liveOrder.courierUsername || (liveOrder.courierId ? 'Kuryer biriktirilgan' : null);
                     return (
                       <span>
                         🚴 Kuryer: <strong style={{ color: courierText ? '#059669' : '#d97706' }}>{courierText || 'qidirilmoqda'}</strong>
-                        {selectedOrder.courierPhone && (
-                          <a href={`tel:${selectedOrder.courierPhone}`} style={{ marginLeft: 6, color: '#0284c7', textDecoration: 'none', fontWeight: 700 }}>
-                            📞 {selectedOrder.courierPhone}
+                        {liveOrder.courierPhone && (
+                          <a href={`tel:${liveOrder.courierPhone}`} style={{ marginLeft: 6, color: '#0284c7', textDecoration: 'none', fontWeight: 700 }}>
+                            📞 {liveOrder.courierPhone}
                           </a>
                         )}
                       </span>
@@ -2254,14 +2266,14 @@ const StorePage: React.FC = () => {
               </div>
 
               {/* KARTA TO'LOVI VA CHEKNI TASDIQLASH */}
-              {selectedOrder.paymentMethod === 'card' && (
+              {liveOrder.paymentMethod === 'card' && (
                 <div style={{
-                  background: selectedOrder.status === 'awaiting_payment' ? '#faf5ff' : isCancelled ? '#fef2f2' : '#f8fafc',
-                  border: selectedOrder.status === 'awaiting_payment' ? '1.5px solid #c084fc' : isCancelled ? '1.5px solid #fca5a5' : '1px solid #e2e8f0',
+                  background: liveOrder.status === 'awaiting_payment' ? '#faf5ff' : isCancelled ? '#fef2f2' : '#f8fafc',
+                  border: liveOrder.status === 'awaiting_payment' ? '1.5px solid #c084fc' : isCancelled ? '1.5px solid #fca5a5' : '1px solid #e2e8f0',
                   borderRadius: 14,
                   padding: 14,
                   marginBottom: 16,
-                  boxShadow: selectedOrder.status === 'awaiting_payment' ? '0 4px 12px rgba(192, 132, 252, 0.15)' : 'none'
+                  boxShadow: liveOrder.status === 'awaiting_payment' ? '0 4px 12px rgba(192, 132, 252, 0.15)' : 'none'
                 }}>
                   <div style={{ fontSize: 13, fontWeight: 800, color: isCancelled ? '#dc2626' : '#9333ea', marginBottom: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                     <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -2272,18 +2284,18 @@ const StorePage: React.FC = () => {
                       fontWeight: 800,
                       padding: '2px 8px',
                       borderRadius: 12,
-                      background: selectedOrder.status === 'awaiting_payment'
+                      background: liveOrder.status === 'awaiting_payment'
                         ? 'rgba(192, 132, 252, 0.2)'
                         : isCancelled
                         ? 'rgba(239, 68, 68, 0.15)'
                         : 'rgba(34, 197, 94, 0.15)',
-                      color: selectedOrder.status === 'awaiting_payment'
+                      color: liveOrder.status === 'awaiting_payment'
                         ? '#9333ea'
                         : isCancelled
                         ? '#dc2626'
                         : '#16a34a'
                     }}>
-                      {selectedOrder.status === 'awaiting_payment'
+                      {liveOrder.status === 'awaiting_payment'
                         ? 'Tasdiqlash kutilmoqda'
                         : isCancelled
                         ? 'To\'lov rad etilgan (Bekor)'
@@ -2291,10 +2303,10 @@ const StorePage: React.FC = () => {
                     </span>
                   </div>
 
-                  {selectedOrder.receiptUrl ? (
+                  {liveOrder.receiptUrl ? (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                       <div
-                        onClick={() => setZoomImage(selectedOrder.receiptUrl!)}
+                        onClick={() => setZoomImage(liveOrder.receiptUrl!)}
                         style={{
                           cursor: 'pointer',
                           textAlign: 'center',
@@ -2307,7 +2319,7 @@ const StorePage: React.FC = () => {
                         title="Kattalashtirish uchun bosing"
                       >
                         <img
-                          src={selectedOrder.receiptUrl}
+                          src={liveOrder.receiptUrl}
                           alt="To'lov cheki"
                           style={{ maxHeight: 180, maxWidth: '100%', objectFit: 'contain', borderRadius: 6, margin: '0 auto', display: 'block' }}
                         />
@@ -2318,9 +2330,9 @@ const StorePage: React.FC = () => {
 
                       {/* CHEKDA TEKSHIRILADIGAN ANIQ SUMMA BLOKI */}
                       {(() => {
-                        const { storeItemsPrice, commRate, adminFee, storeNet } = getOrderCommissionData(selectedOrder, session?.id);
-                        const delivery = Number(selectedOrder.deliveryFee) || 0;
-                        const totalPaidByCustomer = Number(selectedOrder.totalPrice) || (storeItemsPrice + delivery);
+                        const { storeItemsPrice, commRate, adminFee, storeNet } = getOrderCommissionData(liveOrder, session?.id);
+                        const delivery = Number(liveOrder.deliveryFee) || 0;
+                        const totalPaidByCustomer = Number(liveOrder.totalPrice) || (storeItemsPrice + delivery);
 
                         return (
                           <div style={{
@@ -2365,7 +2377,7 @@ const StorePage: React.FC = () => {
                       })()}
 
                       {/* Store Action Buttons for Card Payment */}
-                      {selectedOrder.status === 'awaiting_payment' && (
+                      {liveOrder.status === 'awaiting_payment' && (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
                           <div style={{ fontSize: 11, color: '#64748b', lineHeight: 1.4 }}>
                             Mijoz yuklagan chekni tekshiring. To'lov to'g'ri bo'lsa, tasdiqlang — buyurtma darhol kuryerlarga yuboriladi.
@@ -2375,8 +2387,8 @@ const StorePage: React.FC = () => {
                               onClick={async () => {
                                 try {
                                   toast.loading("To'lov tasdiqlanmoqda...", { id: 'confirmPay' });
-                                  await updateOrderStatus(selectedOrder.id!, 'pending');
-                                  await updateOrderReceipt(selectedOrder.id!, 'read');
+                                  await updateOrderStatus(liveOrder.id!, 'pending');
+                                  await updateOrderReceipt(liveOrder.id!, 'read');
                                   toast.dismiss('confirmPay');
                                   toast.success("✅ To'lov tasdiqlandi va kuryerlarga yuborildi!");
                                   setSelectedOrder(prev => prev ? { ...prev, status: 'pending', receiptStatus: 'read' } : null);
@@ -2409,8 +2421,8 @@ const StorePage: React.FC = () => {
                               onClick={async () => {
                                 try {
                                   toast.loading("To'lov rad etilmoqda...", { id: 'rejectPay' });
-                                  await updateOrderStatus(selectedOrder.id!, 'cancelled');
-                                  await updateOrderReceipt(selectedOrder.id!, 'read');
+                                  await updateOrderStatus(liveOrder.id!, 'cancelled');
+                                  await updateOrderReceipt(liveOrder.id!, 'read');
                                   toast.dismiss('rejectPay');
                                   toast.error("❌ To'lov rad etildi va buyurtma bekor qilindi!");
                                   setSelectedOrder(prev => prev ? { ...prev, status: 'cancelled', receiptStatus: 'read' } : null);
@@ -2441,7 +2453,7 @@ const StorePage: React.FC = () => {
                         </div>
                       )}
 
-                      {selectedOrder.status !== 'awaiting_payment' && !isCancelled && (
+                      {liveOrder.status !== 'awaiting_payment' && !isCancelled && (
                         <div style={{ background: 'rgba(34,197,94,0.12)', color: '#16a34a', padding: '8px 12px', borderRadius: 8, fontSize: 12, fontWeight: 700, textAlign: 'center', border: '1px solid rgba(34,197,94,0.25)' }}>
                           ✅ To'lov cheki tasdiqlangan
                         </div>
@@ -2465,11 +2477,11 @@ const StorePage: React.FC = () => {
               <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 14, padding: 12, marginBottom: 16 }}>
                 <div style={{ fontSize: 13, fontWeight: 800, color: '#0284c7', marginBottom: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                   <span>Mahsulotlar ro'yxati</span>
-                  <span style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>({selectedOrder.items?.length || 0} ta mahsulot)</span>
+                  <span style={{ fontSize: 11, color: '#64748b', fontWeight: 600 }}>({liveOrder.items?.length || 0} ta mahsulot)</span>
                 </div>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  {selectedOrder.items?.map((item, idx) => (
+                  {liveOrder.items?.map((item, idx) => (
                     <div
                       key={idx}
                       style={{
@@ -2514,8 +2526,8 @@ const StorePage: React.FC = () => {
                 </div>
               </div>
 
-              {/* TUGMALAR - Yopilgan holatda ko'rsatilmadi */}
-              {!isClosed && (
+              {/* TUGMALAR - Real holat (faol yoki yopilgan bo'lsa ham tugmalarning bosilgan/bosilmagan holati boricha ko'rinadi) */}
+              {!isClosed ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}>
                   {isAwaitingPayment && (
                     <div style={{
@@ -2542,7 +2554,7 @@ const StorePage: React.FC = () => {
                         return;
                       }
                       if (!isAccepted) {
-                        handleSetPrepStatus(selectedOrder.id!, 'preparing');
+                        handleSetPrepStatus(liveOrder.id!, 'preparing');
                       }
                     }}
                     title={isAwaitingPayment ? "Avval to'lovni tasdiqlashingiz kerak" : undefined}
@@ -2575,10 +2587,10 @@ const StorePage: React.FC = () => {
                     disabled={!isAccepted || isReady}
                     onClick={() => {
                       if (!isAccepted || isReady) return;
-                      if (selectedOrder.paymentMethod === 'cash') {
-                        setCashConfirmModalOrder(selectedOrder);
+                      if (liveOrder.paymentMethod === 'cash') {
+                        setCashConfirmModalOrder(liveOrder);
                       } else {
-                        handleSetPrepStatus(selectedOrder.id!, 'ready');
+                        handleSetPrepStatus(liveOrder.id!, 'ready');
                       }
                     }}
                     style={{
@@ -2606,7 +2618,73 @@ const StorePage: React.FC = () => {
                     {isReady ? '✓ Tayyor' : 'Tayyor'}
                   </button>
                 </div>
-              )}
+              ) : !isCancelled ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}>
+                  <div style={{
+                    padding: '10px 14px',
+                    background: liveOrder.status === 'delivered' ? 'rgba(34, 197, 94, 0.1)' : 'rgba(14, 165, 233, 0.1)',
+                    border: liveOrder.status === 'delivered' ? '1.5px solid rgba(34, 197, 94, 0.35)' : '1.5px solid rgba(14, 165, 233, 0.35)',
+                    borderRadius: 12,
+                    color: liveOrder.status === 'delivered' ? '#15803d' : '#0369a1',
+                    fontSize: 13,
+                    fontWeight: 800,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8
+                  }}>
+                    {liveOrder.status === 'delivered' ? '✅' : '🚴'}
+                    <span>
+                      {liveOrder.status === 'delivered'
+                        ? 'Buyurtma mijozga yetkazib berildi (Yopilgan).'
+                        : 'Buyurtmani kuryer olib ketdi (Yetkazilmoqda).'}
+                    </span>
+                  </div>
+
+                  <button
+                    disabled
+                    style={{
+                      width: '100%',
+                      padding: '12px',
+                      borderRadius: 10,
+                      fontWeight: 800,
+                      fontSize: 14,
+                      border: 'none',
+                      cursor: 'not-allowed',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 8,
+                      background: isAccepted ? '#0284c7' : '#e2e8f0',
+                      color: isAccepted ? '#ffffff' : '#64748b',
+                      opacity: 0.78
+                    }}
+                  >
+                    {isAccepted ? '✓ Qabul qilindi' : 'Qabul qilinmagan'}
+                  </button>
+
+                  <button
+                    disabled
+                    style={{
+                      width: '100%',
+                      padding: '12px',
+                      borderRadius: 10,
+                      fontWeight: 800,
+                      fontSize: 14,
+                      border: 'none',
+                      cursor: 'not-allowed',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: 8,
+                      background: isReady ? '#16a34a' : '#e2e8f0',
+                      color: isReady ? '#ffffff' : '#64748b',
+                      opacity: 0.82
+                    }}
+                  >
+                    {isReady ? '✓ Tayyor' : 'Tayyor belgilanmagan'}
+                  </button>
+                </div>
+              ) : null}
 
               {/* BEKOR QILINGAN BUYURTMA XABARI */}
               {isCancelled && (
@@ -2629,9 +2707,9 @@ const StorePage: React.FC = () => {
 
               {/* Total Price & Close */}
               {(() => {
-                const { storeItemsPrice, commRate, adminFee } = getOrderCommissionData(selectedOrder, session?.id);
-                const delivery = Number(selectedOrder.deliveryFee) || 0;
-                const totalPaidByCustomer = Number(selectedOrder.totalPrice) || (storeItemsPrice + delivery);
+                const { storeItemsPrice, commRate, adminFee } = getOrderCommissionData(liveOrder, session?.id);
+                const delivery = Number(liveOrder.deliveryFee) || 0;
+                const totalPaidByCustomer = Number(liveOrder.totalPrice) || (storeItemsPrice + delivery);
 
                 return (
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingTop: 12, borderTop: '1px solid #e2e8f0', flexWrap: 'wrap', gap: 10 }}>
