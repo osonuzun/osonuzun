@@ -206,6 +206,7 @@ const LoginModal: React.FC<LoginModalProps> = ({ onClose, onOpenRegister }) => {
           name: courier.name,
           avatarUrl: courier.avatarUrl,
           transportType: courier.transportType || 'Moto',
+          isPro: Boolean(courier.isPro),
           role: 'courier'
         }));
         toast.success('Kuryer tizimiga kirdingiz! 🚴');

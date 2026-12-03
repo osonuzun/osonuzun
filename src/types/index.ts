@@ -55,6 +55,7 @@ export interface CourierUser {
   transportType?: TransportType | string; // Transport turi (Velo, Skuter, Moto, Avto, Labo, Isuzu, Zil, Kamaz)
   avatarUrl?: string; // 1:1 rasm (max 5mb)
   comment?: string;   // Izoh (majburiy emas)
+  isPro?: boolean;    // Prokuryer profili (bir nechta buyurtma qabul qilish va maxsus imkoniyatlar)
   role: 'courier' | 'user';
   createdAt?: Date;
 }
@@ -155,6 +156,7 @@ export interface Order {
   courierCommissionAmount?: number; // Yaratilgan paytdagi kuryer komissiyasi summasi (so'm)
   storeNetSum?: number; // Do'konga to'lanadigan sof summa (so'm)
   courierNetSum?: number; // Kuryerga to'lanadigan sof summa (so'm)
+  systemFee?: number; // Tizim summasi (so'm)
   pricingSnapshotDate?: any; // Tariflar fiksatsiya qilingan vaqt
   // Telegram Bot integration tracking
   telegramMessageId?: number;
@@ -197,7 +199,9 @@ export interface Store {
   storeCommissionPercent?: number; // Alohida do'kon foizi (%)
   useStandardPercent?: boolean; // Standart foizdan foydalanish (true = tizim standart foizi bilan tenglashadi)
   minOrderAmount?: number | null; // Min summa: mijoz sotib olish eng kam narx chegarasi (null / undefined / '-' = cheklov yo'q)
+  useStandardMinOrder?: boolean; // Standart min summadan foydalanish (true = tizim standart min summasi bilan tenglashadi)
   maxOrderAmount?: number | null; // Max summa: mijoz sotib olish eng yuqori narx chegarasi (null / undefined / '-' = cheklov yo'q)
+  useStandardMaxOrder?: boolean; // Standart max summadan foydalanish (true = tizim standart max summasi bilan tenglashadi)
   transportTypes?: string[]; // Qabul qilinadigan transport turlari (Velo, Skuter, Moto, Avto, Labo, Isuzu, Zil, Kamaz)
   images?: string[];     // 15. rasmlar (max 5MB)
   description?: string;
@@ -222,6 +226,7 @@ export interface CourierSession {
   name?: string;
   avatarUrl?: string;
   transportType?: TransportType | string;
+  isPro?: boolean;
 }
 
 // Chat system
@@ -246,6 +251,7 @@ export interface SubAdminPermissions {
   manageBanners?: boolean; // Reklama va aksiyalarni boshqarish
   manageServiceSystem?: boolean; // Servis tizimi va xarita chegarasini boshqarish
   manageFinance?: boolean; // Moliya va do'kon komissiya foizlarini boshqarish
+  manageKirimChiqim?: boolean; // Kirim/Chiqim kunlik hisob-kitobini boshqarish
 }
 
 export interface SubAdmin {
@@ -272,6 +278,9 @@ export interface AdminSettings {
   allowCash?: boolean; // Naqd pul to'lovi aktivligi
   allowCard?: boolean; // Karta to'lovi aktivligi
   cashOrderLimit?: number | null | string; // Mijozlarga ruxsat etilgan naqd pul limiti (masalan 500000 yoki '-' cheksiz)
+  standardMinOrderAmount?: number | null; // Standart min buyurtma summasi (so'm), null = cheklovsiz
+  standardMaxOrderAmount?: number | null; // Standart max buyurtma summasi (so'm), null = cheklovsiz
+  serviceFee?: number | null; // Servis summasi (so'm), null = '-' (olinmaydi)
   updatedAt?: Date;
 }
 
@@ -318,5 +327,55 @@ export interface ServiceBoundaryConfig {
   updatedBy?: string;
   notes?: string;
 }
+
+export interface StoreSettlement {
+  id?: string;
+  recordType?: 'kirim_chiqim';
+  storeId: string;
+  storeName: string;
+  storeLogin?: string;
+  dateKey: string; // YYYY-MM-DD
+  status: 'settled' | 'unsettled';
+  orderCount: number;
+  foodSum: number;
+  deliverySum: number;
+  systemFeeSum: number;
+  totalCollected: number;
+  commissionPercent: number;
+  commissionAmount: number;
+  totalToReturn: number;
+  receivedAmount: number;
+  cashTotal?: number;
+  cardTotal?: number;
+  note?: string;
+  settledAt?: Date;
+  settledBy?: string;
+  updatedAt?: Date;
+}
+
+export interface CourierSettlement {
+  id?: string;
+  recordType?: 'kirim_chiqim_courier';
+  courierId: string;
+  courierName: string;
+  courierUsername?: string;
+  dateKey: string; // YYYY-MM-DD
+  status: 'settled' | 'unsettled';
+  orderCount: number;
+  totalOrderSum: number;
+  deliverySum: number;
+  commissionPercent: number;
+  adminCommissionAmount: number;
+  courierEarnedSum: number;
+  paidAmount: number;
+  cashTotal?: number;
+  cardTotal?: number;
+  note?: string;
+  settledAt?: Date;
+  settledBy?: string;
+  updatedAt?: Date;
+}
+
+
 
 

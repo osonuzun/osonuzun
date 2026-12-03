@@ -3,16 +3,18 @@ import { useNavigate } from 'react-router-dom';
 import {
   MapPin, LogOut, Package, CheckCircle, Clock, Navigation, Store as StoreIcon, Bike,
   Phone, MessageSquare, X, ExternalLink, Send, ChevronRight, AlertCircle, RefreshCw,
-  Search, ShoppingBag, Info, User, BarChart2, Wallet, CheckCircle2, Image as ImageIcon, Loader2
+  Search, ShoppingBag, Info, User, BarChart2, Wallet, CheckCircle2, Image as ImageIcon, Loader2, Star, Calendar, Check
 } from 'lucide-react';
 import { ensureAuth } from '../firebase/auth';
 import {
   subscribeAllOrders, getOrderById, updateOrderStatus, getStores,
   subscribeToChats, subscribeToMessages, markChatRead, sendMessage,
-  subscribeCourierUser, subscribeStores
+  subscribeCourierUser, subscribeStores,
+  subscribeAdminSettings, subscribeCourierSettlements, confirmCourierSettlement,
+  resolveOrderCreatedAt, toSafeDate
 } from '../firebase/firestore';
 import { uploadChatImage } from '../firebase/storage';
-import { Order, CourierSession, Store as StoreType, Message, TransportType } from '../types';
+import { Order, CourierSession, Store as StoreType, Message, TransportType, AdminSettings, CourierSettlement } from '../types';
 import { formatOrderId, getOrderStoreItemsPrice } from '../utils/orderUtils';
 import { playOrderNotificationSound, stopOrderNotificationSound } from '../utils/audioAlert';
 import { isCourierEligibleForStore, getTransportIcon } from '../utils/transportUtils';
@@ -22,6 +24,24 @@ import {
 } from '../utils/notificationHelper';
 import { SlideToConfirm } from '../components/SlideToConfirm';
 import toast from 'react-hot-toast';
+
+const toDateKey = (d: Date): string => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const UZ_MONTHS_SHORT = [
+  'Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun',
+  'Iyul', 'Avgust', 'Sentabr', 'Oktabr', 'Noyabr', 'Dekabr'
+];
+
+const formatDateKeyDisplay = (dateKey: string): string => {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  return `${d}-${UZ_MONTHS_SHORT[m - 1] || ''}, ${y}`;
+};
 
 const YANDEX_API_KEY = 'ada6b1c6-e5b3-4316-a8f4-61ff91cdb1e2';
 
@@ -206,7 +226,11 @@ const CourierPage: React.FC = () => {
   
   // Navigation
   const [mainTab, setMainTab] = useState<'orders' | 'stores' | 'reports' | 'chat'>('orders');
-  const [reportPeriod, setReportPeriod] = useState<'today' | 'yesterday' | '7days' | '30days' | 'all'>('today');
+  const [reportPeriod, setReportPeriod] = useState<'today' | 'yesterday' | '7days' | '30days' | 'all' | 'custom'>('today');
+  const [selectedReportDateKey, setSelectedReportDateKey] = useState<string>(() => toDateKey(new Date()));
+  const [adminSettings, setAdminSettings] = useState<AdminSettings | null>(null);
+  const [courierSettlements, setCourierSettlements] = useState<CourierSettlement[]>([]);
+  const [confirmingSettlementDate, setConfirmingSettlementDate] = useState<string | null>(null);
   const [orderFilter, setOrderFilter] = useState<'all' | 'yangi' | 'faol' | 'yetkazilgan' | 'bekor'>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -270,11 +294,15 @@ const CourierPage: React.FC = () => {
     [allOrders, newOrderAlertId]
   );
 
-  // Subscribe to Stores in real time
+  // Subscribe to Stores, AdminSettings & CourierSettlements in real time
   useEffect(() => {
     const unsubStores = subscribeStores(setStores);
+    const unsubAdmin = subscribeAdminSettings(setAdminSettings);
+    const unsubSettlements = subscribeCourierSettlements(setCourierSettlements);
     return () => {
       unsubStores();
+      unsubAdmin();
+      unsubSettlements();
     };
   }, []);
 
@@ -292,18 +320,28 @@ const CourierPage: React.FC = () => {
     requestLocation();
   }, [navigate]);
 
-  // Subscribe to courier profile updates (e.g. avatarUrl uploaded by Admin, transportType)
+  // Subscribe to courier profile updates (e.g. avatarUrl uploaded by Admin, transportType, isPro)
   useEffect(() => {
     if (!session?.id) return;
     const unsub = subscribeCourierUser(session.id, (courierData) => {
       if (courierData) {
-        setSession(prev => prev ? {
-          ...prev,
-          name: courierData.name || prev.name,
-          username: courierData.username || prev.username,
-          avatarUrl: courierData.avatarUrl,
-          transportType: (courierData.transportType as TransportType) || prev.transportType || 'Moto',
-        } : prev);
+        setSession(prev => {
+          if (!prev) return prev;
+          const updated: CourierSession = {
+            ...prev,
+            name: courierData.name || prev.name,
+            username: courierData.username || prev.username,
+            avatarUrl: courierData.avatarUrl,
+            transportType: (courierData.transportType as TransportType) || prev.transportType || 'Moto',
+            isPro: Boolean(courierData.isPro),
+          };
+          try {
+            localStorage.setItem('courierSession', JSON.stringify(updated));
+          } catch {
+            // ignore storage errors
+          }
+          return updated;
+        });
       }
     });
     return () => unsub();
@@ -398,11 +436,16 @@ const CourierPage: React.FC = () => {
           
           // Find if there is a new pending or assigned order matching this courier's transport type
           const courierTransport = (session.transportType as TransportType) || 'Moto';
+          const courierHasActive = orders.some(
+            ord => ord.courierId === session.id && (ord.status === 'accepted' || ord.status === 'picked_up')
+          );
           const newCourierOrder = brandNew.find(o => {
             if (o.courierId === session.id) return true;
             if (o.status === 'pending') {
+              if (!session.isPro && courierHasActive) return false;
+              if (session.isPro) return true;
               const orderStore = getStoreForOrder(o, storesRef.current);
-              return isCourierEligibleForStore(orderStore, courierTransport);
+              return isCourierEligibleForStore(orderStore, courierTransport, Boolean(session.isPro));
             }
             return false;
           });
@@ -576,16 +619,17 @@ const CourierPage: React.FC = () => {
     }
   };
 
-  // Check if courier has an active order currently in progress (accepted or picked_up)
-  const activeOrder = allOrders.find(
+  // Check if courier has active order(s) currently in progress (accepted or picked_up)
+  const activeOrders = allOrders.filter(
     o => o.courierId === session?.id && (o.status === 'accepted' || o.status === 'picked_up')
   );
-  const hasActiveOrder = Boolean(activeOrder);
+  const hasActiveOrder = activeOrders.length > 0;
+  const isProCourier = Boolean(session?.isPro);
 
   const handleAcceptOrder = async (order: Order) => {
     if (!session) return;
 
-    if (hasActiveOrder) {
+    if (hasActiveOrder && !isProCourier) {
       toast.error("Sizda allaqachon faol buyurtma mavjud! Avval joriy buyurtmani yakunlang.");
       return;
     }
@@ -607,6 +651,7 @@ const CourierPage: React.FC = () => {
       await updateOrderStatus(order.id!, 'accepted', {
         courierId: session.id,
         courierName: session.name || session.username,
+        courierUsername: session.username,
         estimatedTime,
         paymentNote,
         acceptedAt,
@@ -618,6 +663,7 @@ const CourierPage: React.FC = () => {
         status: 'accepted',
         courierId: session.id,
         courierName: session.name || session.username,
+        courierUsername: session.username,
         estimatedTime,
         paymentNote,
         acceptedAt,
@@ -716,17 +762,18 @@ const CourierPage: React.FC = () => {
   };
 
   // Only keep orders relevant to this courier:
-  // 1. If courier HAS an active order in progress: HIDE all 'pending' (yangi) unassigned orders!
-  //    Only show orders assigned to this courier (active, delivered, or cancelled).
-  // 2. If courier is FREE (has no active order): show only 'pending' unassigned orders that match this courier's transport type + orders assigned to this courier.
+  // 1. If standard courier HAS an active order in progress: HIDE all 'pending' (yangi) unassigned orders!
+  //    Prokuryer (isProCourier) can accept multiple orders simultaneously, so pending orders remain visible.
+  // 2. Otherwise: show 'pending' unassigned orders that match this courier's transport type + orders assigned to this courier.
   const courierOrders = allOrders.filter(order => {
-    if (hasActiveOrder) {
+    if (hasActiveOrder && !isProCourier) {
       return order.courierId === session?.id;
     }
     if (order.status === 'pending') {
+      if (isProCourier) return true;
       const courierTransport = (session?.transportType as TransportType) || 'Moto';
       const orderStore = getStoreForOrder(order, stores);
-      return isCourierEligibleForStore(orderStore, courierTransport);
+      return isCourierEligibleForStore(orderStore, courierTransport, isProCourier);
     }
     if (order.courierId === session?.id) return true;
     return false;
@@ -782,57 +829,228 @@ const CourierPage: React.FC = () => {
     return store.name.toLowerCase().includes(q) || store.address.toLowerCase().includes(q);
   });
 
-  // Report Calculations
-  const getOrderDate = (o: Order): Date => {
-    if (o.deliveredAt) {
-      if (o.deliveredAt instanceof Date) return o.deliveredAt;
-      if (typeof (o.deliveredAt as any)?.toDate === 'function') return (o.deliveredAt as any).toDate();
-      if (typeof (o.deliveredAt as any)?.seconds === 'number') return new Date((o.deliveredAt as any).seconds * 1000);
-      return new Date(o.deliveredAt);
-    }
-    if (o.createdAt) {
-      if (o.createdAt instanceof Date) return o.createdAt;
-      if (typeof (o.createdAt as any)?.toDate === 'function') return (o.createdAt as any).toDate();
-      if (typeof (o.createdAt as any)?.seconds === 'number') return new Date((o.createdAt as any).seconds * 1000);
-      return new Date(o.createdAt);
-    }
-    return new Date(0);
+  // Report & Daily Settlement Calculations (synchronized with Admin Kirim/Chiqim)
+  const defaultDeliveryFee = adminSettings?.deliveryFee ?? 15000;
+  const defaultCourierCommission = adminSettings?.courierCommission ?? 0;
+
+  const getOrderMetrics = (o: Order) => {
+    const dFee = o.deliveryFee !== undefined ? Number(o.deliveryFee) : defaultDeliveryFee;
+    const rate = o.courierCommissionPercent !== undefined
+      ? Number(o.courierCommissionPercent)
+      : Math.max(0, Math.min(100, defaultCourierCommission));
+    const commAmount = o.courierCommissionAmount !== undefined
+      ? Number(o.courierCommissionAmount)
+      : Math.round((dFee * rate) / 100);
+    const netEarned = o.courierNetSum !== undefined
+      ? Number(o.courierNetSum)
+      : Math.max(0, dFee - commAmount);
+    return { dFee, rate, commAmount, netEarned };
+  };
+
+  const getOrderBucketDate = (o: Order): Date => {
+    return resolveOrderCreatedAt(o, o.id) || toSafeDate(o.createdAt) || toSafeDate(o.deliveredAt) || new Date(0);
   };
 
   const now = new Date();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
-  const yesterdayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 0, 0, 0);
-  const yesterdayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 23, 59, 59, 999);
+  const todayKey = toDateKey(now);
+  const yesterdayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const yesterdayKey = toDateKey(yesterdayDate);
   const sevenDaysStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
   const thirtyDaysStart = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
 
-  const deliveredOrders = courierOrders.filter(o => o.status === 'delivered' && o.courierId === session?.id);
+  const deliveredOrders = allOrders.filter(
+    o =>
+      o.status === 'delivered' &&
+      (o.courierId === session?.id || (session?.username && o.courierUsername === session.username))
+  );
+
+  const mySettlementByDate = useMemo(() => {
+    const map: Record<string, CourierSettlement> = {};
+    if (!session) return map;
+    courierSettlements.forEach((s) => {
+      const matchesCourier =
+        s.courierId === session.id ||
+        (session.username && s.courierUsername && s.courierUsername.toLowerCase() === session.username.toLowerCase());
+      if (matchesCourier && s.dateKey) {
+        map[s.dateKey] = s;
+      }
+    });
+    return map;
+  }, [courierSettlements, session]);
+
+  interface DailyCourierReport {
+    dateKey: string;
+    orderCount: number;
+    totalOrderSum: number;
+    deliverySum: number;
+    adminCommissionAmount: number;
+    courierEarnedSum: number;
+    cashTotal: number;
+    cardTotal: number;
+    commissionRate: number;
+    settlement: CourierSettlement | null;
+    state: 'empty' | 'settled' | 'unsettled' | 'partial';
+    remainingToConfirm: number;
+    orders: Order[];
+  }
+
+  const dailyReportMap = useMemo(() => {
+    const map: Record<string, DailyCourierReport> = {};
+    deliveredOrders.forEach((o) => {
+      const d = getOrderBucketDate(o);
+      if (isNaN(d.getTime()) || d.getTime() === 0) return;
+      const dKey = toDateKey(d);
+      if (!map[dKey]) {
+        map[dKey] = {
+          dateKey: dKey,
+          orderCount: 0,
+          totalOrderSum: 0,
+          deliverySum: 0,
+          adminCommissionAmount: 0,
+          courierEarnedSum: 0,
+          cashTotal: 0,
+          cardTotal: 0,
+          commissionRate: Math.max(0, Math.min(100, defaultCourierCommission)),
+          settlement: mySettlementByDate[dKey] || null,
+          state: 'empty',
+          remainingToConfirm: 0,
+          orders: [],
+        };
+      }
+      const { dFee, commAmount, netEarned } = getOrderMetrics(o);
+      const total = Number(o.totalPrice) || 0;
+      const bucket = map[dKey];
+      bucket.orders.push(o);
+      bucket.orderCount += 1;
+      bucket.totalOrderSum += total;
+      bucket.deliverySum += dFee;
+      bucket.adminCommissionAmount += commAmount;
+      bucket.courierEarnedSum += netEarned;
+      if (o.paymentMethod === 'card') bucket.cardTotal += total;
+      else bucket.cashTotal += total;
+    });
+
+    Object.values(map).forEach((b) => {
+      if (b.orderCount === 0) {
+        b.state = b.settlement?.status === 'settled' ? 'settled' : 'empty';
+        b.remainingToConfirm = 0;
+      } else if (b.settlement && b.settlement.status === 'settled') {
+        const paid = Number(b.settlement.paidAmount) || 0;
+        const diff = b.courierEarnedSum - paid;
+        if (diff <= 0) {
+          b.state = 'settled';
+          b.remainingToConfirm = 0;
+        } else {
+          b.state = 'partial';
+          b.remainingToConfirm = diff;
+        }
+      } else {
+        b.state = 'unsettled';
+        b.remainingToConfirm = b.courierEarnedSum;
+      }
+    });
+
+    return map;
+  }, [deliveredOrders, mySettlementByDate, defaultDeliveryFee, defaultCourierCommission]);
+
+  const activeSingleDateKey =
+    reportPeriod === 'today'
+      ? todayKey
+      : reportPeriod === 'yesterday'
+        ? yesterdayKey
+        : reportPeriod === 'custom'
+          ? selectedReportDateKey
+          : null;
+
+  const activeSingleDayReport: DailyCourierReport | null = useMemo(() => {
+    if (!activeSingleDateKey) return null;
+    if (dailyReportMap[activeSingleDateKey]) return dailyReportMap[activeSingleDateKey];
+    const st = mySettlementByDate[activeSingleDateKey] || null;
+    return {
+      dateKey: activeSingleDateKey,
+      orderCount: 0,
+      totalOrderSum: 0,
+      deliverySum: 0,
+      adminCommissionAmount: 0,
+      courierEarnedSum: 0,
+      cashTotal: 0,
+      cardTotal: 0,
+      commissionRate: Math.max(0, Math.min(100, defaultCourierCommission)),
+      settlement: st,
+      state: st?.status === 'settled' ? 'settled' : 'empty',
+      remainingToConfirm: 0,
+      orders: [],
+    };
+  }, [activeSingleDateKey, dailyReportMap, mySettlementByDate, defaultCourierCommission]);
 
   const filteredReportOrders = deliveredOrders.filter(o => {
-    const d = getOrderDate(o);
-    if (reportPeriod === 'today') {
-      return d >= todayStart;
-    }
-    if (reportPeriod === 'yesterday') {
-      return d >= yesterdayStart && d <= yesterdayEnd;
-    }
-    if (reportPeriod === '7days') {
-      return d >= sevenDaysStart;
-    }
-    if (reportPeriod === '30days') {
-      return d >= thirtyDaysStart;
-    }
+    const d = getOrderBucketDate(o);
+    const dKey = toDateKey(d);
+    if (reportPeriod === 'today') return dKey === todayKey;
+    if (reportPeriod === 'yesterday') return dKey === yesterdayKey;
+    if (reportPeriod === 'custom') return dKey === selectedReportDateKey;
+    if (reportPeriod === '7days') return d >= sevenDaysStart;
+    if (reportPeriod === '30days') return d >= thirtyDaysStart;
     return true;
   });
 
+  const periodDailyReports = useMemo(() => {
+    return (Object.values(dailyReportMap) as DailyCourierReport[])
+      .filter((day) => {
+        if (reportPeriod === 'today') return day.dateKey === todayKey;
+        if (reportPeriod === 'yesterday') return day.dateKey === yesterdayKey;
+        if (reportPeriod === 'custom') return day.dateKey === selectedReportDateKey;
+        const [y, m, d] = day.dateKey.split('-').map(Number);
+        const dt = new Date(y, (m || 1) - 1, d || 1, 23, 59, 59, 999);
+        if (reportPeriod === '7days') return dt >= sevenDaysStart;
+        if (reportPeriod === '30days') return dt >= thirtyDaysStart;
+        return true;
+      })
+      .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  }, [dailyReportMap, reportPeriod, todayKey, yesterdayKey, selectedReportDateKey, sevenDaysStart, thirtyDaysStart]);
+
   const completedCount = filteredReportOrders.length;
-  const totalEarned = filteredReportOrders.reduce((sum, o) => {
-    const fee = o.deliveryFee !== undefined ? Number(o.deliveryFee) : 15000;
-    return sum + fee;
-  }, 0);
+  const totalDeliveryGross = filteredReportOrders.reduce((sum, o) => sum + getOrderMetrics(o).dFee, 0);
+  const totalAdminCommission = filteredReportOrders.reduce((sum, o) => sum + getOrderMetrics(o).commAmount, 0);
+  const totalEarned = filteredReportOrders.reduce((sum, o) => sum + getOrderMetrics(o).netEarned, 0);
   const totalOrderSum = filteredReportOrders.reduce((sum, o) => sum + (o.totalPrice || 0), 0);
   const cashCount = filteredReportOrders.filter(o => o.paymentMethod === 'cash').length;
   const cardCount = filteredReportOrders.filter(o => o.paymentMethod !== 'cash').length;
+
+  const handleConfirmPulniOldim = async (dayReport: DailyCourierReport) => {
+    if (!session || dayReport.orderCount === 0) {
+      toast.error("Tasdiqlash uchun ushbu kunda yetkazilgan buyurtmalar yo'q");
+      return;
+    }
+    setConfirmingSettlementDate(dayReport.dateKey);
+    try {
+      await confirmCourierSettlement({
+        courierId: session.id,
+        courierName: session.name || session.username,
+        courierUsername: session.username,
+        dateKey: dayReport.dateKey,
+        status: 'settled',
+        orderCount: dayReport.orderCount,
+        totalOrderSum: dayReport.totalOrderSum,
+        deliverySum: dayReport.deliverySum,
+        commissionPercent: dayReport.commissionRate,
+        adminCommissionAmount: dayReport.adminCommissionAmount,
+        courierEarnedSum: dayReport.courierEarnedSum,
+        paidAmount: dayReport.courierEarnedSum,
+        cashTotal: dayReport.cashTotal,
+        cardTotal: dayReport.cardTotal,
+        settledBy: session.name || session.username,
+      });
+      toast.success(
+        `${formatDateKeyDisplay(dayReport.dateKey)} uchun ${dayReport.courierEarnedSum.toLocaleString('ru-RU')} so'm "Pulni oldim" deb tasdiqlandi! ✅`
+      );
+    } catch (err) {
+      console.error('Error confirming courier payout:', err);
+      toast.error("Tasdiqlashda xatolik yuz berdi");
+    } finally {
+      setConfirmingSettlementDate(null);
+    }
+  };
 
   if (!session) return null;
 
@@ -949,7 +1167,16 @@ const CourierPage: React.FC = () => {
               </div>
             )}
             <div>
-              <div style={{ fontWeight: 800, fontSize: 14, color: '#0f172a', lineHeight: 1.2, display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div style={{ fontWeight: 800, fontSize: 14, color: '#0f172a', lineHeight: 1.2, display: 'flex', alignItems: 'center', gap: 5 }}>
+                {isProCourier && (
+                  <Star
+                    size={15}
+                    fill="#f59e0b"
+                    color="#f59e0b"
+                    style={{ flexShrink: 0 }}
+                    aria-label="Prokuryer"
+                  />
+                )}
                 <span>{session.name || session.username}</span>
                 <span style={{
                   fontSize: 11,
@@ -1044,7 +1271,7 @@ const CourierPage: React.FC = () => {
         {/* TAB 1: BUYURTMALAR */}
         {mainTab === 'orders' && (
           <div>
-            {hasActiveOrder && (
+            {hasActiveOrder && !isProCourier && (
               <div style={{
                 background: '#e0f2fe',
                 border: '1px solid #bae6fd',
@@ -1061,6 +1288,29 @@ const CourierPage: React.FC = () => {
               }}>
                 <span style={{ fontSize: 18 }}>🚴</span>
                 <span>Sizda faol buyurtma bor! U topshirilib yopilmaguncha boshqa yangi buyurtmalar yashiriladi.</span>
+              </div>
+            )}
+            {isProCourier && (
+              <div style={{
+                background: '#fffbeb',
+                border: '1px solid #fde68a',
+                borderRadius: 12,
+                padding: '10px 12px',
+                marginBottom: 10,
+                fontSize: 12,
+                color: '#92400e',
+                fontWeight: 700,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                lineHeight: '1.4'
+              }}>
+                <Star size={18} fill="#f59e0b" color="#f59e0b" style={{ flexShrink: 0 }} />
+                <span>
+                  {hasActiveOrder
+                    ? `Prokuryer rejimi: Sizda ${activeOrders.length} ta faol buyurtma bor — barcha transport turlari va qo'shimcha buyurtmalarni qabul qilishingiz mumkin.`
+                    : `Prokuryer rejimi: Barcha transport turlariga tegishli buyurtmalarni ko'rishingiz va bir vaqtda bir nechta buyurtma qabul qilishingiz mumkin.`}
+                </span>
               </div>
             )}
 
@@ -1302,7 +1552,7 @@ const CourierPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Period Filter Selector */}
+              {/* Period Filter Selector + Date Picker */}
               <div style={{ display: 'flex', gap: 4, marginTop: 14, background: 'rgba(255,255,255,0.1)', padding: 4, borderRadius: 10, overflowX: 'auto' }}>
                 {[
                   { id: 'today', label: 'Bugun' },
@@ -1314,7 +1564,11 @@ const CourierPage: React.FC = () => {
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => setReportPeriod(p.id as any)}
+                    onClick={() => {
+                      setReportPeriod(p.id as any);
+                      if (p.id === 'today') setSelectedReportDateKey(todayKey);
+                      if (p.id === 'yesterday') setSelectedReportDateKey(yesterdayKey);
+                    }}
                     style={{
                       flex: 1,
                       padding: '7px 4px',
@@ -1333,11 +1587,39 @@ const CourierPage: React.FC = () => {
                   </button>
                 ))}
               </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 10 }}>
+                <span style={{ fontSize: 11, color: '#94a3b8', fontWeight: 700, display: 'flex', alignItems: 'center', gap: 5 }}>
+                  <Calendar size={13} color="#38bdf8" /> Kunni tanlash:
+                </span>
+                <input
+                  type="date"
+                  value={reportPeriod === 'today' ? todayKey : reportPeriod === 'yesterday' ? yesterdayKey : selectedReportDateKey}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      setSelectedReportDateKey(e.target.value);
+                      if (e.target.value === todayKey) setReportPeriod('today');
+                      else if (e.target.value === yesterdayKey) setReportPeriod('yesterday');
+                      else setReportPeriod('custom');
+                    }
+                  }}
+                  style={{
+                    background: 'rgba(15, 23, 42, 0.7)',
+                    border: '1px solid rgba(56, 189, 248, 0.4)',
+                    borderRadius: 8,
+                    padding: '4px 10px',
+                    color: '#f8fafc',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    outline: 'none',
+                  }}
+                />
+              </div>
             </div>
 
             {/* Stat Cards Grid */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
-              {/* 1. Earned Money (Delivery Fees) */}
+              {/* 1. Earned Money (Net Delivery Fees) */}
               <div style={{
                 background: 'linear-gradient(135deg, #dcfce7, #f0fdf4)',
                 border: '1px solid #86efac',
@@ -1353,7 +1635,9 @@ const CourierPage: React.FC = () => {
                   {totalEarned.toLocaleString('ru-RU')} <span style={{ fontSize: 10, fontWeight: 700 }}>so'm</span>
                 </div>
                 <div style={{ fontSize: 10, color: '#166534', marginTop: 4 }}>
-                  {reportPeriod === 'today' ? "Bugungi yetkazib berish xaqqi" : "Tanlangan davr xaqqi"}
+                  {totalAdminCommission > 0
+                    ? `Jami: ${totalDeliveryGross.toLocaleString('ru-RU')} - ${totalAdminCommission.toLocaleString('ru-RU')} komissiya`
+                    : (reportPeriod === 'today' ? "Bugungi sof daromad" : "Tanlangan davr sof xaqqi")}
                 </div>
               </div>
 
@@ -1377,6 +1661,196 @@ const CourierPage: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            {/* Kunlik Hisob-Kitob va "Pulni oldim" Tasdiqlash Kartasi (Single-day view) */}
+            {activeSingleDayReport && (
+              <div style={{
+                background: '#ffffff',
+                border: `1.5px solid ${activeSingleDayReport.state === 'settled' ? '#22c55e' : activeSingleDayReport.orderCount > 0 ? '#0ea5e9' : '#e2e8f0'}`,
+                borderRadius: 16,
+                padding: 14,
+                marginBottom: 14,
+                boxShadow: '0 2px 10px rgba(15, 23, 42, 0.05)',
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 800, color: '#0f172a' }}>
+                      💵 Kunlik hisob-kitob ({activeSingleDayReport.dateKey === todayKey ? 'Bugun' : activeSingleDayReport.dateKey === yesterdayKey ? 'Kecha' : formatDateKeyDisplay(activeSingleDayReport.dateKey)})
+                    </div>
+                    <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+                      Yetkazilgan: <strong>{activeSingleDayReport.orderCount} ta</strong> • Sof xaqqi: <strong style={{ color: '#15803d' }}>{activeSingleDayReport.courierEarnedSum.toLocaleString('ru-RU')} so'm</strong>
+                    </div>
+                  </div>
+
+                  <span style={{
+                    fontSize: 10,
+                    fontWeight: 800,
+                    padding: '4px 9px',
+                    borderRadius: 8,
+                    background: activeSingleDayReport.state === 'settled'
+                      ? '#dcfce7'
+                      : activeSingleDayReport.orderCount > 0
+                        ? '#e0f2fe'
+                        : '#f1f5f9',
+                    color: activeSingleDayReport.state === 'settled'
+                      ? '#15803d'
+                      : activeSingleDayReport.orderCount > 0
+                        ? '#0284c7'
+                        : '#64748b',
+                    border: `1px solid ${activeSingleDayReport.state === 'settled' ? '#86efac' : activeSingleDayReport.orderCount > 0 ? '#bae6fd' : '#e2e8f0'}`,
+                  }}>
+                    {activeSingleDayReport.state === 'settled'
+                      ? 'Pul olingan'
+                      : activeSingleDayReport.orderCount > 0
+                        ? 'Kutilmoqda'
+                        : 'Buyurtma yo\'q'}
+                  </span>
+                </div>
+
+                {activeSingleDayReport.orderCount > 0 && (
+                  activeSingleDayReport.state === 'settled' ? (
+                    <div style={{
+                      background: '#f0fdf4',
+                      border: '1px solid #86efac',
+                      borderRadius: 12,
+                      padding: '10px 12px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                    }}>
+                      <div style={{ fontSize: 12, fontWeight: 800, color: '#15803d', display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <CheckCircle2 size={16} color="#16a34a" />
+                        <span>Pulni oldim deb tasdiqlangan ({(activeSingleDayReport.settlement?.paidAmount ?? activeSingleDayReport.courierEarnedSum).toLocaleString('ru-RU')} so'm)</span>
+                      </div>
+                      {activeSingleDayReport.settlement?.settledAt && (
+                        <span style={{ fontSize: 10, color: '#166534', fontWeight: 600 }}>
+                          {new Date(activeSingleDayReport.settlement.settledAt).toLocaleTimeString('uz-UZ', { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      )}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleConfirmPulniOldim(activeSingleDayReport)}
+                      disabled={confirmingSettlementDate === activeSingleDayReport.dateKey}
+                      style={{
+                        width: '100%',
+                        background: confirmingSettlementDate === activeSingleDayReport.dateKey
+                          ? '#94a3b8'
+                          : 'linear-gradient(135deg, #22c55e, #16a34a)',
+                        color: '#ffffff',
+                        border: 'none',
+                        borderRadius: 12,
+                        padding: '11px 14px',
+                        fontSize: 13,
+                        fontWeight: 800,
+                        cursor: confirmingSettlementDate === activeSingleDayReport.dateKey ? 'wait' : 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 7,
+                        boxShadow: '0 4px 12px rgba(22, 163, 74, 0.25)',
+                      }}
+                    >
+                      <Check size={17} />
+                      {confirmingSettlementDate === activeSingleDayReport.dateKey
+                        ? 'Tasdiqlanmoqda...'
+                        : activeSingleDayReport.state === 'partial'
+                          ? `Pulni oldim (+${activeSingleDayReport.remainingToConfirm.toLocaleString('ru-RU')} so'm)`
+                          : `Pulni oldim (${activeSingleDayReport.courierEarnedSum.toLocaleString('ru-RU')} so'm)`}
+                    </button>
+                  )
+                )}
+              </div>
+            )}
+
+            {/* Multi-day Kunlik hisobotlar (7 kun / 30 kun / Barcha) */}
+            {!activeSingleDayReport && periodDailyReports.length > 0 && (
+              <div style={{
+                background: '#ffffff',
+                border: '1px solid #e2e8f0',
+                borderRadius: 16,
+                padding: 14,
+                marginBottom: 14,
+                boxShadow: '0 2px 6px rgba(0,0,0,0.03)',
+              }}>
+                <div style={{ fontSize: 13, fontWeight: 800, color: '#0f172a', marginBottom: 10, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Calendar size={15} color="#0284c7" />
+                  <span>Kunlik hisobotlar ({periodDailyReports.length} kun)</span>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {periodDailyReports.map((day) => {
+                    const isSettled = day.state === 'settled';
+                    return (
+                      <div
+                        key={day.dateKey}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 10,
+                          padding: '10px 12px',
+                          borderRadius: 12,
+                          background: isSettled ? '#f0fdf4' : '#f0f9ff',
+                          border: `1px solid ${isSettled ? '#86efac' : '#bae6fd'}`,
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 12, fontWeight: 800, color: '#0f172a' }}>
+                            {day.dateKey === todayKey ? 'Bugun' : day.dateKey === yesterdayKey ? 'Kecha' : formatDateKeyDisplay(day.dateKey)}
+                          </div>
+                          <div style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>
+                            {day.orderCount} ta zakaz • <strong style={{ color: '#15803d' }}>+{day.courierEarnedSum.toLocaleString('ru-RU')} so'm</strong>
+                          </div>
+                        </div>
+
+                        {isSettled ? (
+                          <span style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            padding: '5px 10px',
+                            borderRadius: 8,
+                            background: '#dcfce7',
+                            border: '1px solid #86efac',
+                            color: '#15803d',
+                            fontSize: 11,
+                            fontWeight: 800,
+                            flexShrink: 0,
+                          }}>
+                            <CheckCircle2 size={13} /> Pul olingan
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleConfirmPulniOldim(day)}
+                            disabled={confirmingSettlementDate === day.dateKey}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              padding: '7px 12px',
+                              borderRadius: 9,
+                              border: 'none',
+                              background: '#22c55e',
+                              color: '#ffffff',
+                              fontSize: 11,
+                              fontWeight: 800,
+                              cursor: confirmingSettlementDate === day.dateKey ? 'wait' : 'pointer',
+                              flexShrink: 0,
+                            }}
+                          >
+                            <Check size={13} />
+                            {confirmingSettlementDate === day.dateKey ? '...' : 'Pulni oldim'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Total Order Volume Card */}
             <div style={{
@@ -1436,7 +1910,7 @@ const CourierPage: React.FC = () => {
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   {filteredReportOrders.map(order => {
-                    const fee = order.deliveryFee !== undefined ? Number(order.deliveryFee) : 15000;
+                    const { netEarned } = getOrderMetrics(order);
                     return (
                       <div
                         key={order.id}
@@ -1455,7 +1929,7 @@ const CourierPage: React.FC = () => {
                             #{formatOrderId(order)}
                           </div>
                           <div style={{ fontSize: 10, color: '#16a34a', background: '#dcfce7', border: '1px solid #86efac', padding: '2px 8px', borderRadius: 6, fontWeight: 800 }}>
-                            +{fee.toLocaleString('ru-RU')} so'm (Kuryer xaqqi)
+                            +{netEarned.toLocaleString('ru-RU')} so'm (Kuryer xaqqi)
                           </div>
                         </div>
 

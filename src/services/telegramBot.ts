@@ -16,6 +16,7 @@ export interface TelegramSendResult {
   success: boolean;
   messageId?: number;
   chatId?: string | number;
+  error?: string;
 }
 
 export interface TelegramBotStatusResult {
@@ -52,7 +53,7 @@ async function fetchProxyJson(
   url: string,
   options: RequestInit,
   retries = 1
-): Promise<{ ok: boolean; status: number; data: any }> {
+): Promise<{ ok: boolean; status: number; data: any; error?: string }> {
   let lastError: unknown = null;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -62,16 +63,17 @@ async function fetchProxyJson(
     try {
       const response = await fetch(url, {
         ...options,
+        credentials: 'same-origin',
         signal: controller.signal,
       });
       clearTimeout(timer);
 
       const contentType = response.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) {
-        console.warn(
-          `Telegram proxy ${url} returned non-JSON (${response.status}). Backend server.ts may not be running on this host.`
-        );
-        return { ok: false, status: response.status, data: null };
+        const host = typeof window !== 'undefined' ? window.location.host : 'unknown';
+        const msg = `Non-JSON (${response.status}, ${contentType || 'no-ct'}) at ${host}${response.redirected ? ' [redirected]' : ''}`;
+        console.warn(`Telegram proxy ${url}: ${msg}`);
+        return { ok: false, status: response.status, data: null, error: msg };
       }
 
       const data = await response.json().catch(() => null);
@@ -85,7 +87,12 @@ async function fetchProxyJson(
         continue;
       }
 
-      return { ok: false, status: response.status, data };
+      return {
+        ok: false,
+        status: response.status,
+        data,
+        error: data?.error || `HTTP ${response.status}`,
+      };
     } catch (err) {
       clearTimeout(timer);
       lastError = err;
@@ -95,8 +102,9 @@ async function fetchProxyJson(
     }
   }
 
+  const errMsg = lastError instanceof Error ? lastError.message : 'Network error';
   console.warn(`Telegram proxy request failed (${url}):`, lastError);
-  return { ok: false, status: 0, data: null };
+  return { ok: false, status: 0, data: null, error: errMsg };
 }
 
 /**
@@ -113,10 +121,10 @@ export async function sendTelegramNewOrderAlert({
   try {
     const headers = await getAuthHeaders();
     if (!headers) {
-      return { success: false };
+      return { success: false, error: 'Missing auth token' };
     }
 
-    const { ok, status, data } = await fetchProxyJson('/api/telegram/send-order', {
+    const { ok, status, data, error } = await fetchProxyJson('/api/telegram/send-order', {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -128,8 +136,9 @@ export async function sendTelegramNewOrderAlert({
     });
 
     if (!ok || !data?.success) {
-      console.warn('Telegram proxy send error:', data?.error || status);
-      return { success: false };
+      const reason = error || data?.error || `HTTP ${status}`;
+      console.warn('Telegram proxy send error:', reason);
+      return { success: false, error: reason };
     }
 
     return {
@@ -138,8 +147,9 @@ export async function sendTelegramNewOrderAlert({
       chatId: data.chatId,
     };
   } catch (error) {
+    const reason = error instanceof Error ? error.message : 'Unexpected client error';
     console.warn('Failed to send Telegram notification:', error);
-    return { success: false };
+    return { success: false, error: reason };
   }
 }
 

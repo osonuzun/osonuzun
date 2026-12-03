@@ -9,7 +9,7 @@ import {
   Settings, Key, Phone, UserCheck, Lock, ShieldCheck, CheckCircle2, EyeOff, AlertCircle,
   UserPlus, ToggleLeft, ToggleRight, ShieldAlert, User, FileSpreadsheet, Truck, Send, Loader2, Database, Archive,
   Clock, Calendar, CalendarDays, Copy, CreditCard, Compass, Map as MapIcon,
-  Wallet, Percent, BadgePercent, TrendingUp, BarChart3, CircleDollarSign, Receipt, Coins, Calculator, Check, FileDown
+  Wallet, Percent, BadgePercent, TrendingUp, BarChart3, CircleDollarSign, Receipt, Coins, Calculator, Check, FileDown, Star, ArrowLeftRight
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import ExcelImportModal from '../components/ExcelImportModal';
@@ -18,6 +18,7 @@ import { SystemPurgeCard } from '../components/SystemPurgeCard';
 import RatingDetailModal from '../components/RatingDetailModal';
 import ServiceSystemMap from '../components/ServiceSystemMap';
 import { FinanceReportsSection } from '../components/FinanceReportsSection';
+import { KirimChiqimSection } from '../components/KirimChiqimSection';
 import { MonitoringSection } from '../components/MonitoringSection';
 import { UzunshopLogo } from '../components/UzunshopLogo';
 import { logoutUser, loginUser } from '../firebase/auth';
@@ -38,14 +39,20 @@ import { Product, CourierUser, Store as StoreType, Order, Chat, Message, Categor
 import { TRANSPORT_OPTIONS, getTransportEmoji, getTransportLabel, getTransportIcon } from '../utils/transportUtils';
 import { formatUzPhone } from '../utils/validators';
 import { formatHoursString } from '../components/StoresSection';
-import { formatOrderId } from '../utils/orderUtils';
+import {
+  formatOrderId,
+  isStoreUsingStandardMin,
+  isStoreUsingStandardMax,
+  getEffectiveMinOrderAmount,
+  getEffectiveMaxOrderAmount
+} from '../utils/orderUtils';
 import { playOrderNotificationSound } from '../utils/audioAlert';
 import { sendOrderSystemNotification } from '../utils/notificationHelper';
 import toast from 'react-hot-toast';
 
 export { formatUzPhone };
 
-type AdminTab = 'dashboard' | 'monitoring' | 'customers' | 'banners' | 'products' | 'users' | 'stores' | 'delivery' | 'service_system' | 'orders' | 'receipts' | 'chats' | 'ratings' | 'settings';
+type AdminTab = 'dashboard' | 'monitoring' | 'customers' | 'banners' | 'products' | 'users' | 'stores' | 'delivery' | 'kirim_chiqim' | 'service_system' | 'orders' | 'receipts' | 'chats' | 'ratings' | 'settings';
 type OrderTimeRange = 'today' | '7days' | '30days' | 'all';
 
 /* AddCategoryModal for adding new category linked to a store */
@@ -298,6 +305,7 @@ const SubAdminModal: React.FC<{
     { key: 'manageSettings', label: "Sozlamalarga kirish", desc: "Tizim va boshqa yordamchi adminlarni boshqarish" },
     { key: 'manageBanners', label: "Reklama va Aksiyalarni boshqarish", desc: "Bosh sahifa panaramalari va reklamalarni tahrirlash" },
     { key: 'manageServiceSystem', label: "Servis tizimi va Xarita chegarasi", desc: "Xizmat ko'rsatish xaritasi va maydon chegarasini chizish/boshqarish" },
+    { key: 'manageKirimChiqim', label: "Kirim/Chiqim hisob-kitobi", desc: "Kunlik do'konlardan pul olish va hisob-kitobni tasdiqlash" },
   ];
 
   return (
@@ -1041,6 +1049,7 @@ const CourierDetailModal: React.FC<{
   const [phone, setPhone] = useState('');
   const [regNumber, setRegNumber] = useState('');
   const [comment, setComment] = useState('');
+  const [isPro, setIsPro] = useState(false);
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarPreview, setAvatarPreview] = useState('');
 
@@ -1054,6 +1063,7 @@ const CourierDetailModal: React.FC<{
       setPhone(courier.phone || '+998 ');
       setRegNumber(courier.regNumber || '');
       setComment(courier.comment || '');
+      setIsPro(Boolean(courier.isPro));
       setAvatarFile(null);
       setAvatarPreview(courier.avatarUrl || '');
       setIsEditing(false);
@@ -1150,6 +1160,7 @@ const CourierDetailModal: React.FC<{
         regNumber: regNum || undefined,
         avatarUrl: finalAvatarUrl || undefined,
         comment: comment.trim() || undefined,
+        isPro,
       });
 
       toast.success("Kuryer ma'lumotlari yangilandi! ✅");
@@ -1202,9 +1213,18 @@ const CourierDetailModal: React.FC<{
                 {(courier.name || courier.username)[0].toUpperCase()}
               </div>
               <div>
-                <h2 style={{ fontSize: 20, fontWeight: 800, color: '#f8fafc', margin: 0 }}>{courier.name || '—'}</h2>
+                <h2 style={{ fontSize: 20, fontWeight: 800, color: '#f8fafc', margin: 0, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  {courier.isPro && <Star size={18} fill="#f59e0b" color="#f59e0b" style={{ flexShrink: 0 }} />}
+                  <span>{courier.name || '—'}</span>
+                </h2>
                 <div style={{ fontSize: 14, color: '#38bdf8', fontWeight: 700, marginTop: 2 }}>@{courier.username}</div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                  {courier.isPro && (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, background: 'rgba(245, 158, 11, 0.16)', color: '#fbbf24', padding: '2px 8px', borderRadius: 6, fontSize: 12, fontWeight: 800, border: '1px solid rgba(245, 158, 11, 0.4)' }}>
+                      <Star size={12} fill="#f59e0b" color="#f59e0b" />
+                      <span>Prokuryer</span>
+                    </span>
+                  )}
                   {courier.regNumber && (
                     <span style={{ display: 'inline-block', background: '#0f172a', color: '#f59e0b', padding: '2px 8px', borderRadius: 6, fontSize: 12, fontWeight: 700, border: '1px solid #334155' }}>
                       Registr №: #{courier.regNumber}
@@ -1385,6 +1405,51 @@ const CourierDetailModal: React.FC<{
                 />
               </div>
 
+              <div className="form-group" style={{ gridColumn: '1 / -1' }}>
+                <label className="form-label" style={{ fontWeight: 600, color: '#fbbf24' }}>Kuryer profili turi *</label>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  <button
+                    type="button"
+                    onClick={() => setIsPro(false)}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      border: !isPro ? '2px solid #0ea5e9' : '1px solid #334155',
+                      background: !isPro ? 'rgba(14, 165, 233, 0.15)' : '#1e293b',
+                      color: !isPro ? '#38bdf8' : '#cbd5e1',
+                      fontWeight: 700,
+                      fontSize: 13,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <div>🚴 Oddiy Kuryer</div>
+                    <div style={{ fontSize: 11, fontWeight: 500, color: '#94a3b8', marginTop: 2 }}>Standart imkoniyatlar</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsPro(true)}
+                    style={{
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      border: isPro ? '2px solid #f59e0b' : '1px solid #334155',
+                      background: isPro ? 'rgba(245, 158, 11, 0.15)' : '#1e293b',
+                      color: isPro ? '#fbbf24' : '#cbd5e1',
+                      fontWeight: 700,
+                      fontSize: 13,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                      <Star size={14} fill="#f59e0b" color="#f59e0b" />
+                      <span>Prokuryer</span>
+                    </div>
+                    <div style={{ fontSize: 11, fontWeight: 500, color: '#94a3b8', marginTop: 2 }}>Bir nechta buyurtma va barcha transportlar</div>
+                  </button>
+                </div>
+              </div>
+
               <div className="form-group" style={{ gridColumn: '1 / -1', background: '#0f172a', padding: 12, borderRadius: 12, border: '1px solid #334155' }}>
                 <label className="form-label" style={{ fontWeight: 600 }}>7. Avatar rasm</label>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 6 }}>
@@ -1435,6 +1500,8 @@ const StoreDetailModal: React.FC<{
   store: StoreType | null;
   currentStandardFee?: number;
   currentStandardCommission?: number;
+  currentStandardMin?: number | null;
+  currentStandardMax?: number | null;
   onClose: () => void;
   onUpdate: (updatedStore: StoreType) => Promise<void>;
   onDeleteRequest: (store: StoreType) => void;
@@ -1442,7 +1509,7 @@ const StoreDetailModal: React.FC<{
   selectedMapLocation: { lat: number; lng: number } | null;
   pendingPriceCount?: number;
   onViewPendingPrices?: () => void;
-}> = ({ isOpen, store, currentStandardFee = 15000, currentStandardCommission = 10, onClose, onUpdate, onDeleteRequest, onOpenMapPicker, selectedMapLocation, pendingPriceCount = 0, onViewPendingPrices }) => {
+}> = ({ isOpen, store, currentStandardFee = 15000, currentStandardCommission = 10, currentStandardMin = null, currentStandardMax = null, onClose, onUpdate, onDeleteRequest, onOpenMapPicker, selectedMapLocation, pendingPriceCount = 0, onViewPendingPrices }) => {
   const [isEditing, setIsEditing] = useState(false);
   const [activeImageIndex, setActiveImageIndex] = useState(0);
 
@@ -1471,7 +1538,9 @@ const StoreDetailModal: React.FC<{
   const [storePercentStr, setStorePercentStr] = useState<string>('10');
   const [useStandardPercent, setUseStandardPercent] = useState<boolean>(true);
   const [minOrderAmountStr, setMinOrderAmountStr] = useState<string>('-');
+  const [useStandardMinOrder, setUseStandardMinOrder] = useState<boolean>(true);
   const [maxOrderAmountStr, setMaxOrderAmountStr] = useState<string>('-');
+  const [useStandardMaxOrder, setUseStandardMaxOrder] = useState<boolean>(true);
   const [transportTypes, setTransportTypes] = useState<string[]>(['Velo', 'Skuter', 'Moto', 'Avto']);
   const [location, setLocation] = useState<{ lat: number; lng: number } | null>(null);
 
@@ -1496,7 +1565,7 @@ const StoreDetailModal: React.FC<{
       setIdStart(store.idStart || '00000');
       setIdStop(store.idStop || '00000');
       setType(store.type || 'restaurant');
-      setHours(store.hours || '');
+      setHours(store.hours ? formatHoursString(store.hours) : '');
       setIsForceClosed(store.isForceClosed === true);
       setTransportTypes(store.transportTypes && store.transportTypes.length > 0 ? store.transportTypes : ['Velo', 'Skuter', 'Moto', 'Avto']);
       setSortOrder(store.sortOrder !== undefined ? store.sortOrder : 1);
@@ -1513,8 +1582,21 @@ const StoreDetailModal: React.FC<{
       setUseStandardPercent(isStdPct);
       setStorePercentStr(isStdPct ? String(currentStandardCommission) : String(store.storeCommissionPercent !== undefined ? store.storeCommissionPercent : currentStandardCommission));
 
-      setMinOrderAmountStr(store.minOrderAmount !== undefined && store.minOrderAmount !== null ? String(store.minOrderAmount) : '-');
-      setMaxOrderAmountStr(store.maxOrderAmount !== undefined && store.maxOrderAmount !== null ? String(store.maxOrderAmount) : '-');
+      const isStdMin = isStoreUsingStandardMin(store);
+      setUseStandardMinOrder(isStdMin);
+      setMinOrderAmountStr(
+        isStdMin
+          ? (currentStandardMin !== null && currentStandardMin > 0 ? String(currentStandardMin) : '-')
+          : (store.minOrderAmount !== undefined && store.minOrderAmount !== null && store.minOrderAmount > 0 ? String(store.minOrderAmount) : '-')
+      );
+
+      const isStdMax = isStoreUsingStandardMax(store);
+      setUseStandardMaxOrder(isStdMax);
+      setMaxOrderAmountStr(
+        isStdMax
+          ? (currentStandardMax !== null && currentStandardMax > 0 ? String(currentStandardMax) : '-')
+          : (store.maxOrderAmount !== undefined && store.maxOrderAmount !== null && store.maxOrderAmount > 0 ? String(store.maxOrderAmount) : '-')
+      );
 
       setLocation(store.location || null);
       setExistingImages(store.images || []);
@@ -1523,7 +1605,7 @@ const StoreDetailModal: React.FC<{
       setIsEditing(false);
       setActiveImageIndex(0);
     }
-  }, [store, isOpen, currentStandardFee, currentStandardCommission]);
+  }, [store, isOpen, currentStandardFee, currentStandardCommission, currentStandardMin, currentStandardMax]);
 
   useEffect(() => {
     if (selectedMapLocation) {
@@ -1608,12 +1690,26 @@ const StoreDetailModal: React.FC<{
 
       // Parse Min / Max sum (agar "-" yoki bo'sh bo'lsa null bo'ladi, aks holda raqam)
       const cleanMin = minOrderAmountStr.trim();
-      const parsedMin = cleanMin === '' || cleanMin === '-' ? null : Math.max(0, parseInt(cleanMin.replace(/\D/g, ''), 10) || 0);
+      const parsedMinRaw = cleanMin === '' || cleanMin === '-' ? null : Math.max(0, parseInt(cleanMin.replace(/\D/g, ''), 10) || 0);
+      const parsedMin = parsedMinRaw !== null && parsedMinRaw > 0 ? parsedMinRaw : null;
 
       const cleanMax = maxOrderAmountStr.trim();
-      const parsedMax = cleanMax === '' || cleanMax === '-' ? null : Math.max(0, parseInt(cleanMax.replace(/\D/g, ''), 10) || 0);
+      const parsedMaxRaw = cleanMax === '' || cleanMax === '-' ? null : Math.max(0, parseInt(cleanMax.replace(/\D/g, ''), 10) || 0);
+      const parsedMax = parsedMaxRaw !== null && parsedMaxRaw > 0 ? parsedMaxRaw : null;
 
-      if (parsedMin !== null && parsedMax !== null && parsedMax > 0 && parsedMin > parsedMax) {
+      const effectiveMinForValidation = useStandardMinOrder
+        ? (currentStandardMin !== null && currentStandardMin > 0 ? currentStandardMin : null)
+        : parsedMin;
+      const effectiveMaxForValidation = useStandardMaxOrder
+        ? (currentStandardMax !== null && currentStandardMax > 0 ? currentStandardMax : null)
+        : parsedMax;
+
+      if (
+        effectiveMinForValidation !== null &&
+        effectiveMaxForValidation !== null &&
+        effectiveMaxForValidation > 0 &&
+        effectiveMinForValidation > effectiveMaxForValidation
+      ) {
         toast.error("Min summa Max summadan katta bo'lishi mumkin emas!");
         setSaving(false);
         return;
@@ -1647,8 +1743,10 @@ const StoreDetailModal: React.FC<{
         deliveryFee: useStandardDelivery ? undefined : parsedFee,
         useStandardPercent,
         storeCommissionPercent: useStandardPercent ? undefined : parsedPercent,
-        minOrderAmount: parsedMin,
-        maxOrderAmount: parsedMax,
+        useStandardMinOrder,
+        minOrderAmount: useStandardMinOrder ? undefined : parsedMin,
+        useStandardMaxOrder,
+        maxOrderAmount: useStandardMaxOrder ? undefined : parsedMax,
         images: finalImages
       };
 
@@ -2027,40 +2125,66 @@ const StoreDetailModal: React.FC<{
                 </div>
 
                 {/* 8. Min summa (Sotib olish eng kam chegarasi) */}
-                <div style={{ background: '#0b1120', padding: 10, borderRadius: 10, border: '1px solid #10b981' }}>
-                  <div style={{ fontSize: 11, color: '#34d399', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                    <span>📉 8. Min summa</span>
-                    <span style={{ fontSize: 10, color: store.minOrderAmount ? '#34d399' : '#94a3b8', background: 'rgba(16, 185, 129, 0.1)', padding: '1px 5px', borderRadius: 4 }}>
-                      {store.minOrderAmount ? 'Cheklov bor' : 'Cheklovsiz'}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 14, fontWeight: 800, color: store.minOrderAmount ? '#34d399' : '#94a3b8', marginTop: 4 }}>
-                    {store.minOrderAmount !== undefined && store.minOrderAmount !== null && store.minOrderAmount > 0
-                      ? `${store.minOrderAmount.toLocaleString('ru-RU')} so'm`
-                      : '— (Cheklov yo\'q)'}
-                  </div>
-                  <div style={{ fontSize: 10, color: '#64748b', marginTop: 2 }}>
-                    Eng kam xarid chegarasi
-                  </div>
-                </div>
+                {(() => {
+                  const isStdMinView = isStoreUsingStandardMin(store);
+                  const effectiveMinView = getEffectiveMinOrderAmount(store, currentStandardMin);
+                  return (
+                    <div style={{ background: '#0b1120', padding: 10, borderRadius: 10, border: '1px solid #10b981' }}>
+                      <div style={{ fontSize: 11, color: '#34d399', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                        <span>📉 8. Min summa</span>
+                        <span style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          padding: '1px 6px',
+                          borderRadius: 4,
+                          background: isStdMinView ? 'rgba(34, 197, 94, 0.15)' : 'rgba(16, 185, 129, 0.15)',
+                          color: isStdMinView ? '#4ade80' : '#34d399'
+                        }}>
+                          {isStdMinView ? '⚡ Standart' : '🏢 Alohida'}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 14, fontWeight: 800, color: effectiveMinView ? '#34d399' : '#94a3b8', marginTop: 4 }}>
+                        {effectiveMinView
+                          ? `${effectiveMinView.toLocaleString('ru-RU')} so'm`
+                          : '— (Cheklov yo\'q)'}
+                      </div>
+                      <div style={{ fontSize: 10, color: '#64748b', marginTop: 2 }}>
+                        Eng kam xarid chegarasi
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* 9. Max summa (Sotib olish eng yuqori chegarasi) */}
-                <div style={{ background: '#0b1120', padding: 10, borderRadius: 10, border: '1px solid #f97316' }}>
-                  <div style={{ fontSize: 11, color: '#fb923c', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-                    <span>📈 9. Max summa</span>
-                    <span style={{ fontSize: 10, color: store.maxOrderAmount ? '#fb923c' : '#94a3b8', background: 'rgba(249, 115, 22, 0.1)', padding: '1px 5px', borderRadius: 4 }}>
-                      {store.maxOrderAmount ? 'Cheklov bor' : 'Cheklovsiz'}
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 14, fontWeight: 800, color: store.maxOrderAmount ? '#fb923c' : '#94a3b8', marginTop: 4 }}>
-                    {store.maxOrderAmount !== undefined && store.maxOrderAmount !== null && store.maxOrderAmount > 0
-                      ? `${store.maxOrderAmount.toLocaleString('ru-RU')} so'm`
-                      : '— (Cheklov yo\'q)'}
-                  </div>
-                  <div style={{ fontSize: 10, color: '#64748b', marginTop: 2 }}>
-                    Eng yuqori xarid chegarasi
-                  </div>
-                </div>
+                {(() => {
+                  const isStdMaxView = isStoreUsingStandardMax(store);
+                  const effectiveMaxView = getEffectiveMaxOrderAmount(store, currentStandardMax);
+                  return (
+                    <div style={{ background: '#0b1120', padding: 10, borderRadius: 10, border: '1px solid #f97316' }}>
+                      <div style={{ fontSize: 11, color: '#fb923c', fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                        <span>📈 9. Max summa</span>
+                        <span style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          padding: '1px 6px',
+                          borderRadius: 4,
+                          background: isStdMaxView ? 'rgba(34, 197, 94, 0.15)' : 'rgba(249, 115, 22, 0.15)',
+                          color: isStdMaxView ? '#4ade80' : '#fb923c'
+                        }}>
+                          {isStdMaxView ? '⚡ Standart' : '🏢 Alohida'}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 14, fontWeight: 800, color: effectiveMaxView ? '#fb923c' : '#94a3b8', marginTop: 4 }}>
+                        {effectiveMaxView
+                          ? `${effectiveMaxView.toLocaleString('ru-RU')} so'm`
+                          : '— (Cheklov yo\'q)'}
+                      </div>
+                      <div style={{ fontSize: 10, color: '#64748b', marginTop: 2 }}>
+                        Eng yuqori xarid chegarasi
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* 10. Do'konni Majburlab Yopish */}
                 <div style={{
@@ -2767,106 +2891,200 @@ const StoreDetailModal: React.FC<{
                 </div>
 
                 {/* 8. Min summa (Eng kam sotib olish narx chegarasi) */}
-                <div className="form-group" style={{ background: '#0b1120', padding: 12, borderRadius: 10, border: '1px solid rgba(16, 185, 129, 0.4)', margin: 0 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <div className="form-group" style={{ background: '#0b1120', padding: 12, borderRadius: 10, border: useStandardMinOrder ? '1px solid rgba(34, 197, 94, 0.4)' : '1px solid rgba(16, 185, 129, 0.4)', margin: 0 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, flexWrap: 'wrap', gap: 6 }}>
                     <label className="form-label" style={{ fontWeight: 600, color: '#34d399', margin: 0, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
                       <span>📉 8. Min summa (so'm)</span>
                     </label>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: '1px 6px',
+                        borderRadius: 4,
+                        background: useStandardMinOrder ? 'rgba(34, 197, 94, 0.15)' : 'rgba(16, 185, 129, 0.15)',
+                        color: useStandardMinOrder ? '#4ade80' : '#34d399'
+                      }}>
+                        {useStandardMinOrder ? '⚡ Standart' : '🏢 Alohida'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUseStandardMinOrder(false);
+                          setMinOrderAmountStr('-');
+                        }}
+                        style={{
+                          background: !useStandardMinOrder && minOrderAmountStr === '-' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(255,255,255,0.05)',
+                          border: '1px solid rgba(16, 185, 129, 0.3)',
+                          color: !useStandardMinOrder && minOrderAmountStr === '-' ? '#34d399' : '#94a3b8',
+                          padding: '1px 8px',
+                          borderRadius: 4,
+                          fontSize: 11,
+                          fontWeight: 700,
+                          cursor: 'pointer'
+                        }}
+                        title="Alohida cheklovsiz qilish"
+                      >
+                        Cheklovsiz (-)
+                      </button>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'stretch' }}>
+                    <div style={{ flex: 1 }}>
+                      <input
+                        type="text"
+                        className="form-input"
+                        placeholder={currentStandardMin ? `Standart: ${currentStandardMin}` : 'Masalan: 50000 yoki -'}
+                        value={minOrderAmountStr}
+                        onChange={e => {
+                          const val = e.target.value.trim();
+                          setUseStandardMinOrder(false);
+                          if (val === '-' || val === '') {
+                            setMinOrderAmountStr(val);
+                          } else {
+                            const raw = val.replace(/\D/g, '');
+                            setMinOrderAmountStr(raw);
+                          }
+                        }}
+                        style={{
+                          background: '#1e293b',
+                          borderColor: useStandardMinOrder ? '#22c55e' : '#10b981',
+                          color: useStandardMinOrder ? '#4ade80' : '#34d399',
+                          fontWeight: 700,
+                          fontSize: 14,
+                          height: 38
+                        }}
+                      />
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setMinOrderAmountStr('-')}
-                      style={{
-                        background: minOrderAmountStr === '-' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(255,255,255,0.05)',
-                        border: '1px solid rgba(16, 185, 129, 0.3)',
-                        color: minOrderAmountStr === '-' ? '#34d399' : '#94a3b8',
-                        padding: '1px 8px',
-                        borderRadius: 4,
-                        fontSize: 11,
-                        fontWeight: 700,
-                        cursor: 'pointer'
+                      onClick={() => {
+                        setUseStandardMinOrder(true);
+                        setMinOrderAmountStr(currentStandardMin && currentStandardMin > 0 ? String(currentStandardMin) : '-');
+                        toast.success(`Standart min summa (${currentStandardMin && currentStandardMin > 0 ? `${currentStandardMin.toLocaleString('ru-RU')} so'm` : 'Cheklovsiz'}) o'rnatildi`);
                       }}
-                      title="Cheklovni olib tashlash"
+                      className="btn"
+                      style={{
+                        height: 38,
+                        padding: '0 10px',
+                        background: useStandardMinOrder ? '#22c55e' : '#1e293b',
+                        color: useStandardMinOrder ? '#ffffff' : '#4ade80',
+                        border: useStandardMinOrder ? '1px solid #22c55e' : '1px solid #10b981',
+                        fontWeight: 800,
+                        fontSize: 12,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        cursor: 'pointer',
+                        borderRadius: 8,
+                        whiteSpace: 'nowrap'
+                      }}
+                      title="Standart min summaga tenglashtirish"
                     >
-                      Cheklovsiz (-)
+                      ⚡ STD ({currentStandardMin && currentStandardMin > 0 ? currentStandardMin.toLocaleString('ru-RU') : '-'})
                     </button>
                   </div>
-                  <input
-                    type="text"
-                    className="form-input"
-                    placeholder="Masalan: 50000 yoki -"
-                    value={minOrderAmountStr}
-                    onChange={e => {
-                      const val = e.target.value.trim();
-                      if (val === '-' || val === '') {
-                        setMinOrderAmountStr(val);
-                      } else {
-                        const raw = val.replace(/\D/g, '');
-                        setMinOrderAmountStr(raw);
-                      }
-                    }}
-                    style={{
-                      background: '#1e293b',
-                      borderColor: '#10b981',
-                      color: '#34d399',
-                      fontWeight: 700,
-                      fontSize: 14,
-                      height: 38
-                    }}
-                  />
                   <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>
-                    Mijoz buyurtma bera oladigan <strong>eng kam</strong> mahsulot summasi. Agar <code>-</code> bo'lsa cheklov yo'q.
+                    Mijoz buyurtma bera oladigan <strong>eng kam</strong> mahsulot summasi. <code>⚡ STD</code> bo'lsa umumiy standartga ulanadi.
                   </div>
                 </div>
 
                 {/* 9. Max summa (Eng yuqori sotib olish narx chegarasi) */}
-                <div className="form-group" style={{ background: '#0b1120', padding: 12, borderRadius: 10, border: '1px solid rgba(249, 115, 22, 0.4)', margin: 0 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <div className="form-group" style={{ background: '#0b1120', padding: 12, borderRadius: 10, border: useStandardMaxOrder ? '1px solid rgba(34, 197, 94, 0.4)' : '1px solid rgba(249, 115, 22, 0.4)', margin: 0 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, flexWrap: 'wrap', gap: 6 }}>
                     <label className="form-label" style={{ fontWeight: 600, color: '#fb923c', margin: 0, fontSize: 13, display: 'flex', alignItems: 'center', gap: 6 }}>
                       <span>📈 9. Max summa (so'm)</span>
                     </label>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: '1px 6px',
+                        borderRadius: 4,
+                        background: useStandardMaxOrder ? 'rgba(34, 197, 94, 0.15)' : 'rgba(249, 115, 22, 0.15)',
+                        color: useStandardMaxOrder ? '#4ade80' : '#fb923c'
+                      }}>
+                        {useStandardMaxOrder ? '⚡ Standart' : '🏢 Alohida'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUseStandardMaxOrder(false);
+                          setMaxOrderAmountStr('-');
+                        }}
+                        style={{
+                          background: !useStandardMaxOrder && maxOrderAmountStr === '-' ? 'rgba(249, 115, 22, 0.2)' : 'rgba(255,255,255,0.05)',
+                          border: '1px solid rgba(249, 115, 22, 0.3)',
+                          color: !useStandardMaxOrder && maxOrderAmountStr === '-' ? '#fb923c' : '#94a3b8',
+                          padding: '1px 8px',
+                          borderRadius: 4,
+                          fontSize: 11,
+                          fontWeight: 700,
+                          cursor: 'pointer'
+                        }}
+                        title="Alohida cheklovsiz qilish"
+                      >
+                        Cheklovsiz (-)
+                      </button>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'stretch' }}>
+                    <div style={{ flex: 1 }}>
+                      <input
+                        type="text"
+                        className="form-input"
+                        placeholder={currentStandardMax ? `Standart: ${currentStandardMax}` : 'Masalan: 5000000 yoki -'}
+                        value={maxOrderAmountStr}
+                        onChange={e => {
+                          const val = e.target.value.trim();
+                          setUseStandardMaxOrder(false);
+                          if (val === '-' || val === '') {
+                            setMaxOrderAmountStr(val);
+                          } else {
+                            const raw = val.replace(/\D/g, '');
+                            setMaxOrderAmountStr(raw);
+                          }
+                        }}
+                        style={{
+                          background: '#1e293b',
+                          borderColor: useStandardMaxOrder ? '#22c55e' : '#f97316',
+                          color: useStandardMaxOrder ? '#4ade80' : '#fb923c',
+                          fontWeight: 700,
+                          fontSize: 14,
+                          height: 38
+                        }}
+                      />
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setMaxOrderAmountStr('-')}
-                      style={{
-                        background: maxOrderAmountStr === '-' ? 'rgba(249, 115, 22, 0.2)' : 'rgba(255,255,255,0.05)',
-                        border: '1px solid rgba(249, 115, 22, 0.3)',
-                        color: maxOrderAmountStr === '-' ? '#fb923c' : '#94a3b8',
-                        padding: '1px 8px',
-                        borderRadius: 4,
-                        fontSize: 11,
-                        fontWeight: 700,
-                        cursor: 'pointer'
+                      onClick={() => {
+                        setUseStandardMaxOrder(true);
+                        setMaxOrderAmountStr(currentStandardMax && currentStandardMax > 0 ? String(currentStandardMax) : '-');
+                        toast.success(`Standart max summa (${currentStandardMax && currentStandardMax > 0 ? `${currentStandardMax.toLocaleString('ru-RU')} so'm` : 'Cheklovsiz'}) o'rnatildi`);
                       }}
-                      title="Cheklovni olib tashlash"
+                      className="btn"
+                      style={{
+                        height: 38,
+                        padding: '0 10px',
+                        background: useStandardMaxOrder ? '#22c55e' : '#1e293b',
+                        color: useStandardMaxOrder ? '#ffffff' : '#fb923c',
+                        border: useStandardMaxOrder ? '1px solid #22c55e' : '1px solid #f97316',
+                        fontWeight: 800,
+                        fontSize: 12,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        cursor: 'pointer',
+                        borderRadius: 8,
+                        whiteSpace: 'nowrap'
+                      }}
+                      title="Standart max summaga tenglashtirish"
                     >
-                      Cheklovsiz (-)
+                      ⚡ STD ({currentStandardMax && currentStandardMax > 0 ? currentStandardMax.toLocaleString('ru-RU') : '-'})
                     </button>
                   </div>
-                  <input
-                    type="text"
-                    className="form-input"
-                    placeholder="Masalan: 5000000 yoki -"
-                    value={maxOrderAmountStr}
-                    onChange={e => {
-                      const val = e.target.value.trim();
-                      if (val === '-' || val === '') {
-                        setMaxOrderAmountStr(val);
-                      } else {
-                        const raw = val.replace(/\D/g, '');
-                        setMaxOrderAmountStr(raw);
-                      }
-                    }}
-                    style={{
-                      background: '#1e293b',
-                      borderColor: '#f97316',
-                      color: '#fb923c',
-                      fontWeight: 700,
-                      fontSize: 14,
-                      height: 38
-                    }}
-                  />
                   <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>
-                    Mijoz buyurtma bera oladigan <strong>eng yuqori</strong> mahsulot summasi. Agar <code>-</code> bo'lsa cheklov yo'q.
+                    Mijoz buyurtma bera oladigan <strong>eng yuqori</strong> mahsulot summasi. <code>⚡ STD</code> bo'lsa umumiy standartga ulanadi.
                   </div>
                 </div>
 
@@ -2959,6 +3177,7 @@ const StoreDetailModal: React.FC<{
                     placeholder="08:00 - 23:00"
                     value={hours}
                     onChange={e => setHours(e.target.value)}
+                    onBlur={() => { if (hours.trim()) setHours(formatHoursString(hours)); }}
                   />
                   <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>
                     Do'konning kunlik ish grafigi (Mijozlarga ochiq/yopiqligini ko'rsatadi).
@@ -3312,6 +3531,7 @@ const AdminPage: React.FC = () => {
   const [courierAvatarFile, setCourierAvatarFile] = useState<File|null>(null); // 7. Avatar (1:1 rasm, max 5mb)
   const [courierAvatarPreview, setCourierAvatarPreview] = useState('');
   const [courierComment, setCourierComment] = useState('');       // 8. Izoh (majburiy emas)
+  const [courierIsPro, setCourierIsPro] = useState<boolean>(false); // Kuryer turi: Oddiy kuryer yoki Prokuryer
   const [addingUser, setAddingUser] = useState(false);
   const [selectedCourierModal, setSelectedCourierModal] = useState<CourierUser | null>(null);
 
@@ -3345,6 +3565,10 @@ const AdminPage: React.FC = () => {
   const [storeUseStandardDelivery, setStoreUseStandardDelivery] = useState<boolean>(true);
   const [storeCommissionPercent, setStoreCommissionPercent] = useState('');
   const [storeUseStandardPercent, setStoreUseStandardPercent] = useState<boolean>(true);
+  const [storeMinOrderAmount, setStoreMinOrderAmount] = useState('-');
+  const [storeUseStandardMinOrder, setStoreUseStandardMinOrder] = useState<boolean>(true);
+  const [storeMaxOrderAmount, setStoreMaxOrderAmount] = useState('-');
+  const [storeUseStandardMaxOrder, setStoreUseStandardMaxOrder] = useState<boolean>(true);
   const [storeLocating, setStoreLocating] = useState(false);
   const [addingStore, setAddingStore] = useState(false);
 
@@ -3701,6 +3925,9 @@ const AdminPage: React.FC = () => {
   const [settingAllowCard, setSettingAllowCard] = useState<boolean>(true);
   const [settingCashLimit, setSettingCashLimit] = useState<string>('-');
   const [quickCashLimit, setQuickCashLimit] = useState<string>('-');
+  const [settingMinOrderAmount, setSettingMinOrderAmount] = useState<string>('-');
+  const [settingMaxOrderAmount, setSettingMaxOrderAmount] = useState<string>('-');
+  const [settingServiceFee, setSettingServiceFee] = useState<string>('-');
   const [savingCashLimit, setSavingCashLimit] = useState<boolean>(false);
   const [showSettingPassword, setShowSettingPassword] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -3724,6 +3951,21 @@ const AdminPage: React.FC = () => {
         setSettingAllowCard(data.allowCard !== undefined ? Boolean(data.allowCard) : true);
         setSettingCashLimit(data.cashOrderLimit !== undefined && data.cashOrderLimit !== null ? String(data.cashOrderLimit) : '-');
         setQuickCashLimit(data.cashOrderLimit !== undefined && data.cashOrderLimit !== null ? String(data.cashOrderLimit) : '-');
+        setSettingMinOrderAmount(
+          data.standardMinOrderAmount !== undefined && data.standardMinOrderAmount !== null && Number(data.standardMinOrderAmount) > 0
+            ? String(data.standardMinOrderAmount)
+            : '-'
+        );
+        setSettingMaxOrderAmount(
+          data.standardMaxOrderAmount !== undefined && data.standardMaxOrderAmount !== null && Number(data.standardMaxOrderAmount) > 0
+            ? String(data.standardMaxOrderAmount)
+            : '-'
+        );
+        setSettingServiceFee(
+          data.serviceFee !== undefined && data.serviceFee !== null && Number(data.serviceFee) > 0
+            ? String(data.serviceFee)
+            : '-'
+        );
       }
     } catch (err) {
       console.error('Admin settings loading error:', err);
@@ -3770,6 +4012,15 @@ const AdminPage: React.FC = () => {
       const parsedCashLimit = (settingCashLimit.trim() === '-' || settingCashLimit.trim() === '' || settingCashLimit.trim() === 'Cheksiz')
         ? '-'
         : (isNaN(Number(settingCashLimit.replace(/\s+/g, ''))) ? '-' : Number(settingCashLimit.replace(/\s+/g, '')));
+      const cleanStdMin = settingMinOrderAmount.trim();
+      const parsedStdMinRaw = cleanStdMin === '' || cleanStdMin === '-' ? null : Math.max(0, parseInt(cleanStdMin.replace(/\D/g, ''), 10) || 0);
+      const parsedStdMin = parsedStdMinRaw !== null && parsedStdMinRaw > 0 ? parsedStdMinRaw : null;
+      const cleanStdMax = settingMaxOrderAmount.trim();
+      const parsedStdMaxRaw = cleanStdMax === '' || cleanStdMax === '-' ? null : Math.max(0, parseInt(cleanStdMax.replace(/\D/g, ''), 10) || 0);
+      const parsedStdMax = parsedStdMaxRaw !== null && parsedStdMaxRaw > 0 ? parsedStdMaxRaw : null;
+      const cleanServiceFee = settingServiceFee.trim();
+      const parsedServiceFeeRaw = cleanServiceFee === '' || cleanServiceFee === '-' ? null : Math.max(0, parseInt(cleanServiceFee.replace(/\D/g, ''), 10) || 0);
+      const parsedServiceFee = parsedServiceFeeRaw !== null && parsedServiceFeeRaw > 0 ? parsedServiceFeeRaw : null;
 
       await updateAdminSettings({
         username: settingUsername.trim(),
@@ -3783,6 +4034,9 @@ const AdminPage: React.FC = () => {
         allowCash: settingAllowCash,
         allowCard: settingAllowCard,
         cashOrderLimit: parsedCashLimit,
+        standardMinOrderAmount: parsedStdMin,
+        standardMaxOrderAmount: parsedStdMax,
+        serviceFee: parsedServiceFee,
       });
       toast.success('Admin sozlamalari muvaffaqiyatli saqlandi! ✅');
       await loadAdminSettingsData();
@@ -3965,6 +4219,7 @@ const AdminPage: React.FC = () => {
       setShowCustomerDeleteConfirm(false);
       setSelectedCustomer(null);
       setDeleteAdminPassword('');
+      setCustomerSearch(prev => (prev.trim() === entered ? '' : prev));
       await loadCustomers();
     } catch (err) {
       console.error(err);
@@ -4410,6 +4665,7 @@ const AdminPage: React.FC = () => {
     setCourierAvatarFile(null);
     setCourierAvatarPreview('');
     setCourierComment('');
+    setCourierIsPro(false);
   };
 
   const handleCourierAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -4490,10 +4746,11 @@ const AdminPage: React.FC = () => {
         regNumber: regNum,
         avatarUrl: avatarUrl || undefined,
         comment: courierComment.trim() || undefined,
+        isPro: courierIsPro,
         role: 'courier'
       });
 
-      toast.success("Yangi kuryer muvaffaqiyatli qo'shildi! ✅");
+      toast.success(courierIsPro ? "Yangi Prokuryer muvaffaqiyatli qo'shildi! ⭐" : "Yangi kuryer muvaffaqiyatli qo'shildi! ✅");
       resetCourierForm();
       setShowAddUser(false);
       await loadCourierUsers();
@@ -4581,6 +4838,10 @@ const AdminPage: React.FC = () => {
     setStoreUseStandardDelivery(true);
     setStoreCommissionPercent('');
     setStoreUseStandardPercent(true);
+    setStoreMinOrderAmount('-');
+    setStoreUseStandardMinOrder(true);
+    setStoreMaxOrderAmount('-');
+    setStoreUseStandardMaxOrder(true);
     setStoreSortOrder(1);
     setStoreTransportTypes(['Velo', 'Skuter', 'Moto', 'Avto']);
     setStoreLocation(null);
@@ -4640,6 +4901,28 @@ const AdminPage: React.FC = () => {
       const parsedDeliveryFee = storeDeliveryFee === '' ? undefined : Math.max(0, parseInt(storeDeliveryFee, 10));
       const parsedCommission = storeCommissionPercent === '' ? undefined : Math.max(0, Math.min(100, parseFloat(storeCommissionPercent)));
 
+      const cleanAddMin = storeMinOrderAmount.trim();
+      const parsedAddMinRaw = cleanAddMin === '' || cleanAddMin === '-' ? null : Math.max(0, parseInt(cleanAddMin.replace(/\D/g, ''), 10) || 0);
+      const parsedAddMin = parsedAddMinRaw !== null && parsedAddMinRaw > 0 ? parsedAddMinRaw : null;
+
+      const cleanAddMax = storeMaxOrderAmount.trim();
+      const parsedAddMaxRaw = cleanAddMax === '' || cleanAddMax === '-' ? null : Math.max(0, parseInt(cleanAddMax.replace(/\D/g, ''), 10) || 0);
+      const parsedAddMax = parsedAddMaxRaw !== null && parsedAddMaxRaw > 0 ? parsedAddMaxRaw : null;
+
+      const stdMinVal = settingMinOrderAmount.trim() === '-' || settingMinOrderAmount.trim() === ''
+        ? null
+        : (parseInt(settingMinOrderAmount.replace(/\D/g, ''), 10) || null);
+      const stdMaxVal = settingMaxOrderAmount.trim() === '-' || settingMaxOrderAmount.trim() === ''
+        ? null
+        : (parseInt(settingMaxOrderAmount.replace(/\D/g, ''), 10) || null);
+      const effAddMin = storeUseStandardMinOrder ? stdMinVal : parsedAddMin;
+      const effAddMax = storeUseStandardMaxOrder ? stdMaxVal : parsedAddMax;
+      if (effAddMin !== null && effAddMax !== null && effAddMax > 0 && effAddMin > effAddMax) {
+        toast.error("Min summa Max summadan katta bo'lishi mumkin emas!");
+        setAddingStore(false);
+        return;
+      }
+
       await addStore({
         login: cleanLogin,
         password: cleanPass,
@@ -4663,6 +4946,10 @@ const AdminPage: React.FC = () => {
         deliveryFee: storeUseStandardDelivery ? undefined : parsedDeliveryFee,
         useStandardPercent: storeUseStandardPercent,
         storeCommissionPercent: storeUseStandardPercent ? undefined : parsedCommission,
+        useStandardMinOrder: storeUseStandardMinOrder,
+        minOrderAmount: storeUseStandardMinOrder ? undefined : parsedAddMin,
+        useStandardMaxOrder: storeUseStandardMaxOrder,
+        maxOrderAmount: storeUseStandardMaxOrder ? undefined : parsedAddMax,
         location: storeLocation,
         type: storeType,
         hours: formatHoursString(storeHours),
@@ -4789,6 +5076,7 @@ const AdminPage: React.FC = () => {
     { id: 'users'     as AdminTab,  icon: <Users size={16}/>,            label: 'Kuryerlar', show: permissions.manageUsers },
     { id: 'stores'    as AdminTab,  icon: <Store size={16}/>,            label: 'Do\'konlar', badge: storesWithPendingPrice.length > 0 ? storesWithPendingPrice.length : undefined, badgeColor: '#ef4444', show: permissions.addStore },
     { id: 'delivery'  as AdminTab,  icon: <Wallet size={16}/>,           label: 'Moliya', show: isSuperAdmin || permissions.manageFinance !== false || permissions.addStore },
+    { id: 'kirim_chiqim' as AdminTab, icon: <ArrowLeftRight size={16}/>, label: 'Kirim/Chiqim', show: isSuperAdmin || (permissions.manageKirimChiqim !== false && (permissions.manageFinance !== false || permissions.addStore)) },
     { id: 'service_system' as AdminTab, icon: <MapIcon size={16}/>,      label: 'Servis tizimi', show: isSuperAdmin || permissions.manageServiceSystem !== false },
     { id: 'orders'    as AdminTab,  icon: <ShoppingBag size={16}/>,      label: 'Buyurtmalar', badge: orders.filter(o => o.status === 'pending').length, show: permissions.manageOrders },
     { id: 'receipts'  as AdminTab,  icon: <FileText size={16}/>,         label: 'Cheklar', badge: orders.filter(o => o.receiptStatus === 'unread').length, show: permissions.manageReceipts },
@@ -4981,155 +5269,6 @@ const AdminPage: React.FC = () => {
               </div>
             </div>
 
-            {/* ===== MIJOZLARGA RUXSAT ETILGAN NAQD PUL LIMITI BLOKI ===== */}
-            <div className="admin-card" style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 16, padding: '20px', marginTop: 16 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 14, marginBottom: 16 }}>
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <div style={{ background: 'rgba(34, 197, 94, 0.15)', color: '#22c55e', padding: '8px 10px', borderRadius: 10, display: 'flex', alignItems: 'center' }}>
-                      <Coins size={22} />
-                    </div>
-                    <div>
-                      <h3 style={{ fontSize: 17, fontWeight: 800, color: '#f8fafc', margin: 0 }}>
-                        Mijozlarga ruxsat etilgan naqd pul limiti
-                      </h3>
-                      <p style={{ margin: '3px 0 0', fontSize: 13, color: '#94a3b8' }}>
-                        Mijozlar faqat belgilangan limit va undan kam miqdorda naqd pul shaklida buyurtma bera oladi.
-                      </p>
-                    </div>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      playOrderNotificationSound(3.5);
-                      toast.success("🔊 Ovozli bildirishnoma signali muvaffaqiyatli chalindi!");
-                    }}
-                    style={{
-                      background: 'rgba(56, 189, 248, 0.12)',
-                      border: '1px solid rgba(56, 189, 248, 0.35)',
-                      color: '#38bdf8',
-                      borderRadius: 10,
-                      padding: '8px 14px',
-                      fontSize: 13,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6
-                    }}
-                    title="Yangi buyurtma kelganda chalinadigan ovozli bildirishnomani test qilish"
-                  >
-                    🔊 Ovozni test qilish
-                  </button>
-
-                  <div style={{
-                    padding: '6px 14px',
-                    borderRadius: 10,
-                    fontWeight: 800,
-                    fontSize: 14,
-                    background: (settingCashLimit === '-' || settingCashLimit === '' || settingCashLimit === 'Cheksiz')
-                      ? 'rgba(34, 197, 94, 0.15)'
-                      : 'rgba(234, 179, 8, 0.15)',
-                    color: (settingCashLimit === '-' || settingCashLimit === '' || settingCashLimit === 'Cheksiz')
-                      ? '#22c55e'
-                      : '#eab308',
-                    border: (settingCashLimit === '-' || settingCashLimit === '' || settingCashLimit === 'Cheksiz')
-                      ? '1px solid rgba(34, 197, 94, 0.3)'
-                      : '1px solid rgba(234, 179, 8, 0.3)'
-                  }}>
-                    {(settingCashLimit === '-' || settingCashLimit === '' || settingCashLimit === 'Cheksiz')
-                      ? '🟢 Cheksiz (-)'
-                      : `⚡ ${Number(settingCashLimit).toLocaleString('ru-RU')} so'm`}
-                  </div>
-                </div>
-              </div>
-
-              {/* Limit input and preset quick buttons */}
-              <div style={{ background: '#1e293b', padding: '16px', borderRadius: 12, display: 'flex', flexDirection: 'column', gap: 12 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                  <div style={{ flex: 1, minWidth: 220, position: 'relative' }}>
-                    <input
-                      type="text"
-                      className="form-input"
-                      placeholder="Masalan: 500000 yoki - (cheksiz)"
-                      value={quickCashLimit}
-                      onChange={e => setQuickCashLimit(e.target.value)}
-                      style={{
-                        height: 44,
-                        background: '#0f172a',
-                        borderColor: '#334155',
-                        color: '#f8fafc',
-                        fontWeight: 800,
-                        fontSize: 15
-                      }}
-                    />
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => handleSaveQuickCashLimit()}
-                    disabled={savingCashLimit}
-                    className="btn btn-primary"
-                    style={{
-                      height: 44,
-                      padding: '0 20px',
-                      background: '#0ea5e9',
-                      borderColor: '#0ea5e9',
-                      fontWeight: 800,
-                      fontSize: 14,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6
-                    }}
-                  >
-                    {savingCashLimit ? <span className="spinner" /> : <Save size={16} />}
-                    {savingCashLimit ? 'Saqlanmoqda...' : 'Limitni Saqlash'}
-                  </button>
-                </div>
-
-                {/* Quick Presets */}
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: 12, color: '#94a3b8', fontWeight: 600 }}>Tezkor tanlov:</span>
-                  {[
-                    { label: '300 000', val: '300000' },
-                    { label: '500 000', val: '500000' },
-                    { label: '1 000 000', val: '1000000' },
-                    { label: '2 000 000', val: '2000000' },
-                    { label: 'Cheksiz (-)', val: '-' }
-                  ].map((p, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => {
-                        setQuickCashLimit(p.val);
-                        handleSaveQuickCashLimit(p.val);
-                      }}
-                      style={{
-                        background: quickCashLimit === p.val ? 'rgba(14, 165, 233, 0.25)' : 'rgba(255, 255, 255, 0.06)',
-                        border: quickCashLimit === p.val ? '1px solid #0ea5e9' : '1px solid #334155',
-                        color: quickCashLimit === p.val ? '#38bdf8' : '#e2e8f0',
-                        padding: '5px 12px',
-                        borderRadius: 8,
-                        fontSize: 12,
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                        transition: 'all 0.15s ease'
-                      }}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-
-                <div style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.5, borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 10 }}>
-                  💡 <strong>Izoh:</strong> Agar admin limitni masalan <code>500 000</code> so'm qilib qo'ysa, mijozlar faqat 500 000 so'm va undan kam summada naqd to'lov qila oladi. Agar buyurtma summasi 500 000 so'mdan oshsa, mijozda Naqd pul tugmasi oq-qora rangga o'tib bloklanadi va <em>"Naqd shaklda buyurtma berish limiti hozirgi vaqtda 500 000 so'm"</em> deb ogohlantirish ko'rsatiladi. Agar limitga <code>-</code> belgisi qo'yilsa, istalgan summaga naqd pulda ruxsat beriladi.
-                </div>
-              </div>
-            </div>
-
             {/* Recent orders */}
             {orders.length > 0 && (
               <div className="admin-card">
@@ -5163,12 +5302,25 @@ const AdminPage: React.FC = () => {
 
         {/* ===== MONITORING & ANALYTICS ===== */}
         {activeTab === 'monitoring' && (
-          <MonitoringSection
-            orders={orders}
-            products={products}
-            stores={stores}
-            couriers={courierUsers}
-          />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
+            <MonitoringSection
+              orders={orders}
+              products={products}
+              stores={stores}
+              couriers={courierUsers}
+            />
+            <FinanceReportsSection
+              orders={orders}
+              stores={stores}
+              couriers={courierUsers}
+              defaultCommission={parseFloat(settingDefaultCommission || '10')}
+              defaultDeliveryFee={parseInt(settingDeliveryFee || '15000', 10)}
+              defaultCourierCommission={parseFloat(settingCourierCommission || '0')}
+              timeRange={orderTimeRange}
+              onTimeRangeChange={(r) => setOrderTimeRange(r)}
+              onRefresh={loadOrders}
+            />
+          </div>
         )}
 
         {/* ===== CUSTOMERS (MIJOZLAR) ===== */}
@@ -5296,7 +5448,17 @@ const AdminPage: React.FC = () => {
                   <div style={{ position: 'relative', width: '100%', maxWidth: 400 }}>
                     <Search size={18} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: '#94a3b8' }} />
                     <input
-                      type="text"
+                      id="customer-search-filter"
+                      name="customer-search-filter"
+                      type="search"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="off"
+                      spellCheck={false}
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
                       className="form-input"
                       style={{ paddingLeft: 40, width: '100%' }}
                       placeholder="Ismi, familiyasi yoki telefon raqami bo'yicha qidirish..."
@@ -5726,7 +5888,14 @@ const AdminPage: React.FC = () => {
                               Tasdiqlash uchun Admin parolingizni kiriting:
                             </label>
                             <input
+                              id={`admin-delete-confirm-${selectedCustomer.uid}`}
+                              name={`admin-delete-confirm-${selectedCustomer.uid}`}
                               type="password"
+                              autoComplete="new-password"
+                              data-lpignore="true"
+                              data-1p-ignore="true"
+                              data-bwignore="true"
+                              data-form-type="other"
                               className="form-input"
                               placeholder="Admin paroli..."
                               value={deleteAdminPassword}
@@ -7671,6 +7840,61 @@ const AdminPage: React.FC = () => {
                   <Plus size={18}/> Yangi Kuryer Yaratish
                 </h3>
                 <form onSubmit={handleAddCourierUser} id="add-courier-form">
+                  {/* Kuryer turi so'rovi (Oddiy Kuryer vs Prokuryer) */}
+                  <div className="form-group" style={{ marginBottom: 18, background: '#0f172a', padding: 14, borderRadius: 12, border: '1px solid #334155' }}>
+                    <label className="form-label" style={{ fontWeight: 700, color: '#fbbf24', marginBottom: 10, display: 'block' }}>
+                      Kuryer turi tanlang * (Oddiy Kuryer yoki Prokuryer)
+                    </label>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
+                      <button
+                        type="button"
+                        id="courier-type-standard-btn"
+                        onClick={() => setCourierIsPro(false)}
+                        style={{
+                          padding: '12px 14px',
+                          borderRadius: 10,
+                          border: !courierIsPro ? '2px solid #0ea5e9' : '1px solid #334155',
+                          background: !courierIsPro ? 'rgba(14, 165, 233, 0.14)' : '#1e293b',
+                          color: !courierIsPro ? '#38bdf8' : '#cbd5e1',
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                          transition: 'all 0.15s ease'
+                        }}
+                      >
+                        <div style={{ fontWeight: 800, fontSize: 14, display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span>🚴 Oddiy Kuryer</span>
+                        </div>
+                        <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
+                          Standart kuryer profili (bir vaqtda 1 ta faol buyurtma)
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        id="courier-type-pro-btn"
+                        onClick={() => setCourierIsPro(true)}
+                        style={{
+                          padding: '12px 14px',
+                          borderRadius: 10,
+                          border: courierIsPro ? '2px solid #f59e0b' : '1px solid #334155',
+                          background: courierIsPro ? 'rgba(245, 158, 11, 0.14)' : '#1e293b',
+                          color: courierIsPro ? '#fbbf24' : '#cbd5e1',
+                          textAlign: 'left',
+                          cursor: 'pointer',
+                          transition: 'all 0.15s ease'
+                        }}
+                      >
+                        <div style={{ fontWeight: 800, fontSize: 14, display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <Star size={16} fill="#f59e0b" color="#f59e0b" style={{ flexShrink: 0 }} />
+                          <span>Prokuryer</span>
+                        </div>
+                        <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
+                          Bir vaqtda bir nechta buyurtma qabul qilish va barcha transport turlari buyurtmalarini yetkazish
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 16 }}>
                     {/* 1. Login (5-16 char) */}
                     <div className="form-group">
@@ -7902,7 +8126,10 @@ const AdminPage: React.FC = () => {
                           </div>
                         </td>
                         <td>
-                          <div style={{ fontWeight: 700, color: '#f8fafc', fontSize: 14 }}>{u.name || '—'}</div>
+                          <div style={{ fontWeight: 700, color: '#f8fafc', fontSize: 14, display: 'flex', alignItems: 'center', gap: 5 }}>
+                            {u.isPro && <Star size={14} fill="#f59e0b" color="#f59e0b" style={{ flexShrink: 0 }} />}
+                            <span>{u.name || '—'}</span>
+                          </div>
                           <div style={{ fontSize: 12, color: '#94a3b8', fontWeight: 500 }}>
                             {u.birthDate ? `📅 ${u.birthDate}` : '—'}
                           </div>
@@ -8377,6 +8604,154 @@ const AdminPage: React.FC = () => {
                       />
                     </div>
 
+                    {/* Min summa & Standart Toggle */}
+                    <div className="form-group" style={{ background: '#0f172a', border: '1px solid #334155', padding: 14, borderRadius: 12 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 6, flexWrap: 'wrap' }}>
+                        <label className="form-label" style={{ margin: 0, fontWeight: 700, fontSize: 13, color: '#34d399', display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span>📉 Min summa (so'm)</span>
+                        </label>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          {!storeUseStandardMinOrder && (
+                            <button
+                              type="button"
+                              onClick={() => setStoreMinOrderAmount('-')}
+                              style={{
+                                background: storeMinOrderAmount === '-' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(255,255,255,0.05)',
+                                border: '1px solid rgba(16, 185, 129, 0.3)',
+                                color: storeMinOrderAmount === '-' ? '#34d399' : '#94a3b8',
+                                padding: '2px 7px',
+                                borderRadius: 5,
+                                fontSize: 10,
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Cheklovsiz (-)
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setStoreUseStandardMinOrder(!storeUseStandardMinOrder)}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              padding: '3px 8px',
+                              borderRadius: 6,
+                              border: 'none',
+                              cursor: 'pointer',
+                              fontSize: 11,
+                              fontWeight: 700,
+                              background: storeUseStandardMinOrder ? 'rgba(34,197,94,0.2)' : 'rgba(16,185,129,0.2)',
+                              color: storeUseStandardMinOrder ? '#4ade80' : '#34d399'
+                            }}
+                            title="Standart min summadan foydalanish yoki alohida kiritish"
+                          >
+                            {storeUseStandardMinOrder ? '⚡ Standart (ON)' : '🏢 Alohida min'}
+                          </button>
+                        </div>
+                      </div>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        className="form-input"
+                        placeholder={storeUseStandardMinOrder ? `${settingMinOrderAmount === '-' ? 'Cheklovsiz (-)' : `${Number(settingMinOrderAmount).toLocaleString('ru-RU')} so'm`} (Standart)` : "Masalan: 30000 yoki -"}
+                        value={
+                          storeUseStandardMinOrder
+                            ? `${settingMinOrderAmount === '-' || !settingMinOrderAmount ? 'Cheklovsiz (-)' : `${Number(settingMinOrderAmount).toLocaleString('ru-RU')} so'm`} (Standart)`
+                            : storeMinOrderAmount
+                        }
+                        disabled={storeUseStandardMinOrder}
+                        onChange={e => {
+                          const val = e.target.value.trim();
+                          if (val === '-' || val === '') {
+                            setStoreMinOrderAmount(val);
+                          } else {
+                            setStoreMinOrderAmount(val.replace(/\D/g, ''));
+                          }
+                        }}
+                        style={{
+                          background: storeUseStandardMinOrder ? 'rgba(15,23,42,0.6)' : '#1e293b',
+                          color: storeUseStandardMinOrder ? '#94a3b8' : '#34d399',
+                          fontWeight: 700
+                        }}
+                      />
+                    </div>
+
+                    {/* Max summa & Standart Toggle */}
+                    <div className="form-group" style={{ background: '#0f172a', border: '1px solid #334155', padding: 14, borderRadius: 12 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 6, flexWrap: 'wrap' }}>
+                        <label className="form-label" style={{ margin: 0, fontWeight: 700, fontSize: 13, color: '#fb923c', display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <span>📈 Max summa (so'm)</span>
+                        </label>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          {!storeUseStandardMaxOrder && (
+                            <button
+                              type="button"
+                              onClick={() => setStoreMaxOrderAmount('-')}
+                              style={{
+                                background: storeMaxOrderAmount === '-' ? 'rgba(249, 115, 22, 0.2)' : 'rgba(255,255,255,0.05)',
+                                border: '1px solid rgba(249, 115, 22, 0.3)',
+                                color: storeMaxOrderAmount === '-' ? '#fb923c' : '#94a3b8',
+                                padding: '2px 7px',
+                                borderRadius: 5,
+                                fontSize: 10,
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Cheklovsiz (-)
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setStoreUseStandardMaxOrder(!storeUseStandardMaxOrder)}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 4,
+                              padding: '3px 8px',
+                              borderRadius: 6,
+                              border: 'none',
+                              cursor: 'pointer',
+                              fontSize: 11,
+                              fontWeight: 700,
+                              background: storeUseStandardMaxOrder ? 'rgba(34,197,94,0.2)' : 'rgba(249,115,22,0.2)',
+                              color: storeUseStandardMaxOrder ? '#4ade80' : '#fb923c'
+                            }}
+                            title="Standart max summadan foydalanish yoki alohida kiritish"
+                          >
+                            {storeUseStandardMaxOrder ? '⚡ Standart (ON)' : '🏢 Alohida max'}
+                          </button>
+                        </div>
+                      </div>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        className="form-input"
+                        placeholder={storeUseStandardMaxOrder ? `${settingMaxOrderAmount === '-' ? 'Cheklovsiz (-)' : `${Number(settingMaxOrderAmount).toLocaleString('ru-RU')} so'm`} (Standart)` : "Masalan: 5000000 yoki -"}
+                        value={
+                          storeUseStandardMaxOrder
+                            ? `${settingMaxOrderAmount === '-' || !settingMaxOrderAmount ? 'Cheklovsiz (-)' : `${Number(settingMaxOrderAmount).toLocaleString('ru-RU')} so'm`} (Standart)`
+                            : storeMaxOrderAmount
+                        }
+                        disabled={storeUseStandardMaxOrder}
+                        onChange={e => {
+                          const val = e.target.value.trim();
+                          if (val === '-' || val === '') {
+                            setStoreMaxOrderAmount(val);
+                          } else {
+                            setStoreMaxOrderAmount(val.replace(/\D/g, ''));
+                          }
+                        }}
+                        style={{
+                          background: storeUseStandardMaxOrder ? 'rgba(15,23,42,0.6)' : '#1e293b',
+                          color: storeUseStandardMaxOrder ? '#94a3b8' : '#fb923c',
+                          fontWeight: 700
+                        }}
+                      />
+                    </div>
+
                     {/* 14. Lokatsiya (map ochiladi, select qilib nuqta tanlanadi) */}
                     <div className="form-group" style={{ gridColumn: '1 / -1', background: '#0f172a', border: '1px solid #334155', padding: 16, borderRadius: 12 }}>
                       <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 14, color: '#f8fafc' }}>
@@ -8601,6 +8976,7 @@ const AdminPage: React.FC = () => {
                         placeholder="08:00 - 23:00"
                         value={storeHours}
                         onChange={e => setStoreHours(e.target.value)}
+                        onBlur={() => { if (storeHours.trim()) setStoreHours(formatHoursString(storeHours)); }}
                         style={{ background: '#1e293b', color: '#fff' }}
                       />
                       <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>
@@ -8782,32 +9158,168 @@ const AdminPage: React.FC = () => {
           </div>
         )}
 
-        {/* ===== MOLIYA VA HISOBOTLAR (FINANCE & REPORTS) ===== */}
+        {/* ===== MOLIYA VA STANDART TARIFLAR ===== */}
         {activeTab === 'delivery' && (
           <div>
             <div className="admin-header">
               <div>
                 <h1 className="admin-header-title" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <Wallet size={28} color="#0ea5e9" /> Moliya va Hisobotlar
+                  <Wallet size={28} color="#0ea5e9" /> Moliya
                 </h1>
                 <p className="admin-header-subtitle">
-                  Hisobotlar tahlili, tizim standart tariflari hamda do'konlar yetkazish narxlari va komissiya foizlari boshqaruvi
+                  Tizim standart tariflari, min-max chegaralar hamda do'konlar yetkazish narxlari va komissiya foizlari boshqaruvi
                 </p>
               </div>
             </div>
 
-            {/* 4. ENG YUQORIDA: HISOBOTLAR BO'LIMI (Bugun, 7kunlik, 30kunlik, Barchasi) */}
-            <FinanceReportsSection
-              orders={orders}
-              stores={stores}
-              couriers={courierUsers}
-              defaultCommission={parseFloat(settingDefaultCommission || '10')}
-              defaultDeliveryFee={parseInt(settingDeliveryFee || '15000', 10)}
-              defaultCourierCommission={parseFloat(settingCourierCommission || '0')}
-              timeRange={orderTimeRange}
-              onTimeRangeChange={(r) => setOrderTimeRange(r)}
-              onRefresh={loadOrders}
-            />
+            {/* ===== MIJOZLARGA RUXSAT ETILGAN NAQD PUL LIMITI BLOKI ===== */}
+            <div className="admin-card" style={{ background: '#0f172a', border: '1px solid #334155', borderRadius: 16, padding: '20px', marginBottom: 20 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 14, marginBottom: 16 }}>
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <div style={{ background: 'rgba(34, 197, 94, 0.15)', color: '#22c55e', padding: '8px 10px', borderRadius: 10, display: 'flex', alignItems: 'center' }}>
+                      <Coins size={22} />
+                    </div>
+                    <div>
+                      <h3 style={{ fontSize: 17, fontWeight: 800, color: '#f8fafc', margin: 0 }}>
+                        Mijozlarga ruxsat etilgan naqd pul limiti
+                      </h3>
+                      <p style={{ margin: '3px 0 0', fontSize: 13, color: '#94a3b8' }}>
+                        Mijozlar faqat belgilangan limit va undan kam miqdorda naqd pul shaklida buyurtma bera oladi.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playOrderNotificationSound(3.5);
+                      toast.success("🔊 Ovozli bildirishnoma signali muvaffaqiyatli chalindi!");
+                    }}
+                    style={{
+                      background: 'rgba(56, 189, 248, 0.12)',
+                      border: '1px solid rgba(56, 189, 248, 0.35)',
+                      color: '#38bdf8',
+                      borderRadius: 10,
+                      padding: '8px 14px',
+                      fontSize: 13,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6
+                    }}
+                    title="Yangi buyurtma kelganda chalinadigan ovozli bildirishnomani test qilish"
+                  >
+                    🔊 Ovozni test qilish
+                  </button>
+
+                  <div style={{
+                    padding: '6px 14px',
+                    borderRadius: 10,
+                    fontWeight: 800,
+                    fontSize: 14,
+                    background: (settingCashLimit === '-' || settingCashLimit === '' || settingCashLimit === 'Cheksiz')
+                      ? 'rgba(34, 197, 94, 0.15)'
+                      : 'rgba(234, 179, 8, 0.15)',
+                    color: (settingCashLimit === '-' || settingCashLimit === '' || settingCashLimit === 'Cheksiz')
+                      ? '#22c55e'
+                      : '#eab308',
+                    border: (settingCashLimit === '-' || settingCashLimit === '' || settingCashLimit === 'Cheksiz')
+                      ? '1px solid rgba(34, 197, 94, 0.3)'
+                      : '1px solid rgba(234, 179, 8, 0.3)'
+                  }}>
+                    {(settingCashLimit === '-' || settingCashLimit === '' || settingCashLimit === 'Cheksiz')
+                      ? '🟢 Cheksiz (-)'
+                      : `⚡ ${Number(settingCashLimit).toLocaleString('ru-RU')} so'm`}
+                  </div>
+                </div>
+              </div>
+
+              {/* Limit input and preset quick buttons */}
+              <div style={{ background: '#1e293b', padding: '16px', borderRadius: 12, display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <div style={{ flex: 1, minWidth: 220, position: 'relative' }}>
+                    <input
+                      type="text"
+                      className="form-input"
+                      placeholder="Masalan: 500000 yoki - (cheksiz)"
+                      value={quickCashLimit}
+                      onChange={e => setQuickCashLimit(e.target.value)}
+                      style={{
+                        height: 44,
+                        background: '#0f172a',
+                        borderColor: '#334155',
+                        color: '#f8fafc',
+                        fontWeight: 800,
+                        fontSize: 15
+                      }}
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSaveQuickCashLimit()}
+                    disabled={savingCashLimit}
+                    className="btn btn-primary"
+                    style={{
+                      height: 44,
+                      padding: '0 20px',
+                      background: '#0ea5e9',
+                      borderColor: '#0ea5e9',
+                      fontWeight: 800,
+                      fontSize: 14,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6
+                    }}
+                  >
+                    {savingCashLimit ? <span className="spinner" /> : <Save size={16} />}
+                    {savingCashLimit ? 'Saqlanmoqda...' : 'Limitni Saqlash'}
+                  </button>
+                </div>
+
+                {/* Quick Presets */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 12, color: '#94a3b8', fontWeight: 600 }}>Tezkor tanlov:</span>
+                  {[
+                    { label: '300 000', val: '300000' },
+                    { label: '500 000', val: '500000' },
+                    { label: '1 000 000', val: '1000000' },
+                    { label: '2 000 000', val: '2000000' },
+                    { label: 'Cheksiz (-)', val: '-' }
+                  ].map((p, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        setQuickCashLimit(p.val);
+                        handleSaveQuickCashLimit(p.val);
+                      }}
+                      style={{
+                        background: quickCashLimit === p.val ? 'rgba(14, 165, 233, 0.25)' : 'rgba(255, 255, 255, 0.06)',
+                        border: quickCashLimit === p.val ? '1px solid #0ea5e9' : '1px solid #334155',
+                        color: quickCashLimit === p.val ? '#38bdf8' : '#e2e8f0',
+                        padding: '5px 12px',
+                        borderRadius: 8,
+                        fontSize: 12,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.5, borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 10 }}>
+                  💡 <strong>Izoh:</strong> Agar admin limitni masalan <code>500 000</code> so'm qilib qo'ysa, mijozlar faqat 500 000 so'm va undan kam summada naqd to'lov qila oladi. Agar buyurtma summasi 500 000 so'mdan oshsa, mijozda Naqd pul tugmasi oq-qora rangga o'tib bloklanadi va <em>"Naqd shaklda buyurtma berish limiti hozirgi vaqtda 500 000 so'm"</em> deb ogohlantirish ko'rsatiladi. Agar limitga <code>-</code> belgisi qo'yilsa, istalgan summaga naqd pulda ruxsat beriladi.
+                </div>
+              </div>
+            </div>
 
             {/* 2. STANDART YETKAZISH, DO'KON FOIZI VA KURYER FOIZI BLOKLARI */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 20, marginBottom: 24 }}>
@@ -9021,9 +9533,279 @@ const AdminPage: React.FC = () => {
                   </button>
                 </form>
               </div>
+
+              {/* Standart Min Summa */}
+              <div className="admin-card" style={{ background: '#0f172a', border: '1px solid #1e293b' }}>
+                <h3 className="admin-card-title" style={{ color: '#34d399', marginBottom: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span>📉 Standart Min Summa (so'm)</span>
+                  <button
+                    type="button"
+                    onClick={() => setSettingMinOrderAmount('-')}
+                    style={{
+                      background: settingMinOrderAmount === '-' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(255,255,255,0.05)',
+                      border: '1px solid rgba(16, 185, 129, 0.35)',
+                      color: settingMinOrderAmount === '-' ? '#34d399' : '#94a3b8',
+                      padding: '2px 8px',
+                      borderRadius: 6,
+                      fontSize: 11,
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                    title="Cheklovni olib tashlash"
+                  >
+                    Cheklovsiz (-)
+                  </button>
+                </h3>
+
+                <form onSubmit={async (e) => {
+                  e.preventDefault();
+                  const cleanMin = settingMinOrderAmount.trim();
+                  const parsedMinRaw = cleanMin === '' || cleanMin === '-' ? null : Math.max(0, parseInt(cleanMin.replace(/\D/g, ''), 10) || 0);
+                  const parsedMin = parsedMinRaw !== null && parsedMinRaw > 0 ? parsedMinRaw : null;
+
+                  const cleanMax = settingMaxOrderAmount.trim();
+                  const parsedMaxRaw = cleanMax === '' || cleanMax === '-' ? null : Math.max(0, parseInt(cleanMax.replace(/\D/g, ''), 10) || 0);
+                  const parsedMax = parsedMaxRaw !== null && parsedMaxRaw > 0 ? parsedMaxRaw : null;
+
+                  if (parsedMin !== null && parsedMax !== null && parsedMin > parsedMax) {
+                    toast.error("Standart Min summa Standart Max summadan katta bo'lishi mumkin emas!");
+                    return;
+                  }
+
+                  setSavingSettings(true);
+                  try {
+                    await updateAdminSettings({ standardMinOrderAmount: parsedMin });
+                    setSettingMinOrderAmount(parsedMin ? String(parsedMin) : '-');
+                    toast.success(`Standart min summa saqlandi: ${parsedMin ? `${parsedMin.toLocaleString('ru-RU')} so'm` : 'Cheklovsiz (-)'} ✅`);
+                    await loadAdminSettingsData();
+                  } catch (err) {
+                    console.error(err);
+                    toast.error('Standart min summani saqlashda xatolik yuz berdi');
+                  } finally {
+                    setSavingSettings(false);
+                  }
+                }}>
+                  <div className="form-group" style={{ marginBottom: 16 }}>
+                    <label className="form-label" style={{ color: '#e2e8f0', fontWeight: 600, display: 'flex', justifyContent: 'space-between' }}>
+                      <span>📉 Standart eng kam summa</span>
+                      <span style={{ color: '#34d399', fontWeight: 700, fontFamily: 'monospace' }}>
+                        {settingMinOrderAmount && settingMinOrderAmount !== '-' && Number(settingMinOrderAmount) > 0
+                          ? `${Number(settingMinOrderAmount).toLocaleString('ru-RU')} so'm`
+                          : 'Cheklovsiz (-)'}
+                      </span>
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      className="form-input"
+                      placeholder="Masalan: 30000 yoki -"
+                      value={settingMinOrderAmount}
+                      onChange={e => {
+                        const val = e.target.value.trim();
+                        if (val === '-' || val === '') {
+                          setSettingMinOrderAmount(val);
+                        } else {
+                          setSettingMinOrderAmount(val.replace(/\D/g, ''));
+                        }
+                      }}
+                      style={{ background: '#1e293b', borderColor: '#334155', color: '#34d399', fontWeight: 700, fontSize: 16 }}
+                    />
+                    <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 6 }}>
+                      Standart (STD) rejimdagi do'konlar uchun eng kam xarid summasi. Individual min summali do'konlar o'z qiymatida qoladi.
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className={`btn btn-primary ${savingSettings ? 'btn-loading' : ''}`}
+                    disabled={savingSettings}
+                    style={{ padding: '10px 20px', background: '#10b981', borderColor: '#10b981', fontWeight: 700, color: '#fff' }}
+                  >
+                    {savingSettings ? <span className="spinner" /> : <Save size={16} />}
+                    {savingSettings ? 'Saqlanmoqda...' : 'Standart Min Saqlash'}
+                  </button>
+                </form>
+              </div>
+
+              {/* Standart Max Summa */}
+              <div className="admin-card" style={{ background: '#0f172a', border: '1px solid #1e293b' }}>
+                <h3 className="admin-card-title" style={{ color: '#fb923c', marginBottom: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span>📈 Standart Max Summa (so'm)</span>
+                  <button
+                    type="button"
+                    onClick={() => setSettingMaxOrderAmount('-')}
+                    style={{
+                      background: settingMaxOrderAmount === '-' ? 'rgba(249, 115, 22, 0.2)' : 'rgba(255,255,255,0.05)',
+                      border: '1px solid rgba(249, 115, 22, 0.35)',
+                      color: settingMaxOrderAmount === '-' ? '#fb923c' : '#94a3b8',
+                      padding: '2px 8px',
+                      borderRadius: 6,
+                      fontSize: 11,
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                    title="Cheklovni olib tashlash"
+                  >
+                    Cheklovsiz (-)
+                  </button>
+                </h3>
+
+                <form onSubmit={async (e) => {
+                  e.preventDefault();
+                  const cleanMin = settingMinOrderAmount.trim();
+                  const parsedMinRaw = cleanMin === '' || cleanMin === '-' ? null : Math.max(0, parseInt(cleanMin.replace(/\D/g, ''), 10) || 0);
+                  const parsedMin = parsedMinRaw !== null && parsedMinRaw > 0 ? parsedMinRaw : null;
+
+                  const cleanMax = settingMaxOrderAmount.trim();
+                  const parsedMaxRaw = cleanMax === '' || cleanMax === '-' ? null : Math.max(0, parseInt(cleanMax.replace(/\D/g, ''), 10) || 0);
+                  const parsedMax = parsedMaxRaw !== null && parsedMaxRaw > 0 ? parsedMaxRaw : null;
+
+                  if (parsedMin !== null && parsedMax !== null && parsedMin > parsedMax) {
+                    toast.error("Standart Max summa Standart Min summadan kichik bo'lishi mumkin emas!");
+                    return;
+                  }
+
+                  setSavingSettings(true);
+                  try {
+                    await updateAdminSettings({ standardMaxOrderAmount: parsedMax });
+                    setSettingMaxOrderAmount(parsedMax ? String(parsedMax) : '-');
+                    toast.success(`Standart max summa saqlandi: ${parsedMax ? `${parsedMax.toLocaleString('ru-RU')} so'm` : 'Cheklovsiz (-)'} ✅`);
+                    await loadAdminSettingsData();
+                  } catch (err) {
+                    console.error(err);
+                    toast.error('Standart max summani saqlashda xatolik yuz berdi');
+                  } finally {
+                    setSavingSettings(false);
+                  }
+                }}>
+                  <div className="form-group" style={{ marginBottom: 16 }}>
+                    <label className="form-label" style={{ color: '#e2e8f0', fontWeight: 600, display: 'flex', justifyContent: 'space-between' }}>
+                      <span>📈 Standart eng yuqori summa</span>
+                      <span style={{ color: '#fb923c', fontWeight: 700, fontFamily: 'monospace' }}>
+                        {settingMaxOrderAmount && settingMaxOrderAmount !== '-' && Number(settingMaxOrderAmount) > 0
+                          ? `${Number(settingMaxOrderAmount).toLocaleString('ru-RU')} so'm`
+                          : 'Cheklovsiz (-)'}
+                      </span>
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      className="form-input"
+                      placeholder="Masalan: 3000000 yoki -"
+                      value={settingMaxOrderAmount}
+                      onChange={e => {
+                        const val = e.target.value.trim();
+                        if (val === '-' || val === '') {
+                          setSettingMaxOrderAmount(val);
+                        } else {
+                          setSettingMaxOrderAmount(val.replace(/\D/g, ''));
+                        }
+                      }}
+                      style={{ background: '#1e293b', borderColor: '#334155', color: '#fb923c', fontWeight: 700, fontSize: 16 }}
+                    />
+                    <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 6 }}>
+                      Standart (STD) rejimdagi do'konlar uchun eng yuqori xarid summasi. Individual max summali do'konlar o'z qiymatida qoladi.
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className={`btn btn-primary ${savingSettings ? 'btn-loading' : ''}`}
+                    disabled={savingSettings}
+                    style={{ padding: '10px 20px', background: '#f97316', borderColor: '#f97316', fontWeight: 700, color: '#fff' }}
+                  >
+                    {savingSettings ? <span className="spinner" /> : <Save size={16} />}
+                    {savingSettings ? 'Saqlanmoqda...' : 'Standart Max Saqlash'}
+                  </button>
+                </form>
+              </div>
+
+              {/* Servis summasi */}
+              <div className="admin-card" style={{ background: '#0f172a', border: '1px solid #1e293b' }}>
+                <h3 className="admin-card-title" style={{ color: '#c084fc', marginBottom: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span>🛡️ Servis summasi (so'm)</span>
+                  <button
+                    type="button"
+                    onClick={() => setSettingServiceFee('-')}
+                    style={{
+                      background: settingServiceFee === '-' ? 'rgba(168, 85, 247, 0.2)' : 'rgba(255,255,255,0.05)',
+                      border: '1px solid rgba(168, 85, 247, 0.35)',
+                      color: settingServiceFee === '-' ? '#c084fc' : '#94a3b8',
+                      padding: '2px 8px',
+                      borderRadius: 6,
+                      fontSize: 11,
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                    title="Servis summasini o'chirish (-)"
+                  >
+                    Olinmaydi (-)
+                  </button>
+                </h3>
+
+                <form onSubmit={async (e) => {
+                  e.preventDefault();
+                  const cleanVal = settingServiceFee.trim();
+                  const parsedRaw = cleanVal === '' || cleanVal === '-' ? null : Math.max(0, parseInt(cleanVal.replace(/\D/g, ''), 10) || 0);
+                  const parsedServiceFee = parsedRaw !== null && parsedRaw > 0 ? parsedRaw : null;
+
+                  setSavingSettings(true);
+                  try {
+                    await updateAdminSettings({ serviceFee: parsedServiceFee });
+                    setSettingServiceFee(parsedServiceFee ? String(parsedServiceFee) : '-');
+                    toast.success(`Servis summasi saqlandi: ${parsedServiceFee ? `${parsedServiceFee.toLocaleString('ru-RU')} so'm` : 'Olinmaydi (-)'} ✅`);
+                    await loadAdminSettingsData();
+                  } catch (err) {
+                    console.error(err);
+                    toast.error('Servis summasini saqlashda xatolik yuz berdi');
+                  } finally {
+                    setSavingSettings(false);
+                  }
+                }}>
+                  <div className="form-group" style={{ marginBottom: 16 }}>
+                    <label className="form-label" style={{ color: '#e2e8f0', fontWeight: 600, display: 'flex', justifyContent: 'space-between' }}>
+                      <span>🛡️ Buyurtma servis summasi</span>
+                      <span style={{ color: '#c084fc', fontWeight: 700, fontFamily: 'monospace' }}>
+                        {settingServiceFee && settingServiceFee !== '-' && Number(settingServiceFee) > 0
+                          ? `${Number(settingServiceFee).toLocaleString('ru-RU')} so'm`
+                          : 'Olinmaydi (-)'}
+                      </span>
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      className="form-input"
+                      placeholder="Masalan: 1000 yoki -"
+                      value={settingServiceFee}
+                      onChange={e => {
+                        const val = e.target.value.trim();
+                        if (val === '-' || val === '') {
+                          setSettingServiceFee(val);
+                        } else {
+                          setSettingServiceFee(val.replace(/\D/g, ''));
+                        }
+                      }}
+                      style={{ background: '#1e293b', borderColor: '#334155', color: '#c084fc', fontWeight: 700, fontSize: 16 }}
+                    />
+                    <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 6 }}>
+                      Har bir buyurtma vaqtida jami summaga qo'shiladigan servis summasi. Agar "-" belgilansa hech qanday qo'shimcha summa olinmaydi.
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    className={`btn btn-primary ${savingSettings ? 'btn-loading' : ''}`}
+                    disabled={savingSettings}
+                    style={{ padding: '10px 20px', background: '#9333ea', borderColor: '#9333ea', fontWeight: 700, color: '#fff' }}
+                  >
+                    {savingSettings ? <span className="spinner" /> : <Save size={16} />}
+                    {savingSettings ? 'Saqlanmoqda...' : 'Servis Summasini Saqlash'}
+                  </button>
+                </form>
+              </div>
             </div>
 
-            {/* 3. BIR JADVALDA HAMMASINI QAYTA KO'RSATISH (Do'kon nomi, Do'kon login, Yetkazib berish narxi + STD, Do'kon Foizi + STD, Amallar) */}
+            {/* 3. BIR JADVALDA HAMMASINI QAYTA KO'RSATISH (Do'kon nomi, Do'kon login, Yetkazib berish narxi + STD, Do'kon Foizi + STD, Min/Max + STD, Amallar) */}
             <div className="admin-card" style={{ background: '#0f172a', border: '1px solid #1e293b' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16, flexWrap: 'wrap', gap: 10 }}>
                 <h3 className="admin-card-title" style={{ color: '#f8fafc', margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -9032,6 +9814,8 @@ const AdminPage: React.FC = () => {
                 <div style={{ display: 'flex', gap: 12, fontSize: 12, color: '#94a3b8', flexWrap: 'wrap' }}>
                   <div>Standart Yetkazish: <strong style={{ color: '#38bdf8' }}>{(parseInt(settingDeliveryFee || '15000', 10)).toLocaleString('ru-RU')} so'm</strong></div>
                   <div>Standart Foiz: <strong style={{ color: '#fbbf24' }}>{settingDefaultCommission || '10'} %</strong></div>
+                  <div>Standart Min: <strong style={{ color: '#34d399' }}>{settingMinOrderAmount !== '-' && Number(settingMinOrderAmount) > 0 ? `${Number(settingMinOrderAmount).toLocaleString('ru-RU')} so'm` : 'Cheklovsiz (-)'}</strong></div>
+                  <div>Standart Max: <strong style={{ color: '#fb923c' }}>{settingMaxOrderAmount !== '-' && Number(settingMaxOrderAmount) > 0 ? `${Number(settingMaxOrderAmount).toLocaleString('ru-RU')} so'm` : 'Cheklovsiz (-)'}</strong></div>
                 </div>
               </div>
 
@@ -9044,9 +9828,10 @@ const AdminPage: React.FC = () => {
                       <tr>
                         <th>№</th>
                         <th>Do'kon Nomi</th>
-                        <th>Do'kon Login</th>
                         <th>Yetkazib Berish Narxi</th>
                         <th>Do'kon Foizi</th>
+                        <th>Min Summa</th>
+                        <th>Max Summa</th>
                         <th style={{ textAlign: 'center' }}>Amallar</th>
                       </tr>
                     </thead>
@@ -9061,6 +9846,17 @@ const AdminPage: React.FC = () => {
                         const currentPercent = isStdPercent
                           ? parseFloat(settingDefaultCommission || '10')
                           : (s.storeCommissionPercent !== undefined ? s.storeCommissionPercent : parseFloat(settingDefaultCommission || '10'));
+
+                        const currentStdMinVal = settingMinOrderAmount !== '-' && Number(settingMinOrderAmount) > 0
+                          ? Number(settingMinOrderAmount)
+                          : null;
+                        const currentStdMaxVal = settingMaxOrderAmount !== '-' && Number(settingMaxOrderAmount) > 0
+                          ? Number(settingMaxOrderAmount)
+                          : null;
+                        const isStdMin = isStoreUsingStandardMin(s);
+                        const currentMinVal = getEffectiveMinOrderAmount(s, currentStdMinVal);
+                        const isStdMax = isStoreUsingStandardMax(s);
+                        const currentMaxVal = getEffectiveMaxOrderAmount(s, currentStdMaxVal);
 
                         return (
                           <tr key={s.id || idx}>
@@ -9090,95 +9886,32 @@ const AdminPage: React.FC = () => {
                               {s.owner && <div style={{ fontSize: 11, color: '#94a3b8' }}>{s.owner}</div>}
                             </td>
 
-                            {/* Do'kon login */}
+                            {/* Yetkazib berish narxi */}
                             <td>
-                              <span style={{ fontFamily: 'monospace', color: '#38bdf8', fontSize: 13, background: 'rgba(56, 189, 248, 0.1)', padding: '3px 8px', borderRadius: 6, fontWeight: 600 }}>
-                                {s.login}
+                              <span style={{ fontWeight: 800, color: isStdDelivery ? '#4ade80' : '#f8fafc', fontSize: 14 }}>
+                                {currentDeliveryFee.toLocaleString('ru-RU')} so'm
                               </span>
                             </td>
 
-                            {/* Yetkazib berish narxi (oldida kichik STD tugmasi) */}
+                            {/* Do'kon Foizi */}
                             <td>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    if (s.id) {
-                                      await handleUpdateStore({
-                                        ...s,
-                                        useStandardDelivery: true,
-                                        deliveryFee: undefined
-                                      });
-                                      toast.success(`"${s.name}" standart yetkazib berish narxiga o'tkazildi! ✅`);
-                                    }
-                                  }}
-                                  style={{
-                                    padding: '3px 7px',
-                                    fontSize: 11,
-                                    fontWeight: 700,
-                                    borderRadius: 6,
-                                    cursor: 'pointer',
-                                    border: isStdDelivery ? '1px solid rgba(34, 197, 94, 0.5)' : '1px solid #334155',
-                                    background: isStdDelivery ? 'rgba(34, 197, 94, 0.2)' : '#1e293b',
-                                    color: isStdDelivery ? '#4ade80' : '#94a3b8'
-                                  }}
-                                  title="Standart yetkazish narxiga keltirish (STD)"
-                                >
-                                  STD
-                                </button>
-                                <div>
-                                  <span style={{ fontWeight: 800, color: isStdDelivery ? '#4ade80' : '#38bdf8', fontSize: 14 }}>
-                                    {currentDeliveryFee.toLocaleString('ru-RU')} so'm
-                                  </span>
-                                  {isStdDelivery ? (
-                                    <div style={{ fontSize: 10, color: '#4ade80', fontWeight: 600 }}>⚡ Standart parallel</div>
-                                  ) : (
-                                    <div style={{ fontSize: 10, color: '#38bdf8', fontWeight: 600 }}>🏢 Maxsus tarif</div>
-                                  )}
-                                </div>
-                              </div>
+                              <span style={{ fontWeight: 800, color: isStdPercent ? '#4ade80' : '#f8fafc', fontSize: 14 }}>
+                                {currentPercent}%
+                              </span>
                             </td>
 
-                            {/* Do'kon Foizi (oldida kichik STD tugmasi) */}
+                            {/* Min Summa */}
                             <td>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    if (s.id) {
-                                      await handleUpdateStore({
-                                        ...s,
-                                        useStandardPercent: true,
-                                        storeCommissionPercent: undefined
-                                      });
-                                      toast.success(`"${s.name}" standart komissiya foiziga o'tkazildi! ✅`);
-                                    }
-                                  }}
-                                  style={{
-                                    padding: '3px 7px',
-                                    fontSize: 11,
-                                    fontWeight: 700,
-                                    borderRadius: 6,
-                                    cursor: 'pointer',
-                                    border: isStdPercent ? '1px solid rgba(34, 197, 94, 0.5)' : '1px solid #334155',
-                                    background: isStdPercent ? 'rgba(34, 197, 94, 0.2)' : '#1e293b',
-                                    color: isStdPercent ? '#4ade80' : '#94a3b8'
-                                  }}
-                                  title="Standart do'kon foiziga keltirish (STD)"
-                                >
-                                  STD
-                                </button>
-                                <div>
-                                  <span style={{ fontWeight: 800, color: isStdPercent ? '#4ade80' : '#fbbf24', fontSize: 14 }}>
-                                    {currentPercent}%
-                                  </span>
-                                  {isStdPercent ? (
-                                    <div style={{ fontSize: 10, color: '#4ade80', fontWeight: 600 }}>⚡ Standart foiz</div>
-                                  ) : (
-                                    <div style={{ fontSize: 10, color: '#fbbf24', fontWeight: 600 }}>🏢 Maxsus foiz</div>
-                                  )}
-                                </div>
-                              </div>
+                              <span style={{ fontWeight: 800, color: isStdMin ? '#4ade80' : '#f8fafc', fontSize: 13 }}>
+                                {currentMinVal ? `${currentMinVal.toLocaleString('ru-RU')} so'm` : 'Cheksiz'}
+                              </span>
+                            </td>
+
+                            {/* Max Summa */}
+                            <td>
+                              <span style={{ fontWeight: 800, color: isStdMax ? '#4ade80' : '#f8fafc', fontSize: 13 }}>
+                                {currentMaxVal ? `${currentMaxVal.toLocaleString('ru-RU')} so'm` : 'Cheksiz'}
+                              </span>
                             </td>
 
                             {/* Amallar (edit qilish mumkin) */}
@@ -9190,8 +9923,10 @@ const AdminPage: React.FC = () => {
                                   setShowStoreModal(true);
                                 }}
                                 className="btn btn-primary"
+                                title="Tahrirlash"
+                                aria-label="Tahrirlash"
                                 style={{
-                                  padding: '6px 14px',
+                                  padding: '7px 9px',
                                   fontSize: 12,
                                   fontWeight: 700,
                                   background: '#0ea5e9',
@@ -9199,11 +9934,11 @@ const AdminPage: React.FC = () => {
                                   borderRadius: 7,
                                   display: 'inline-flex',
                                   alignItems: 'center',
-                                  gap: 5,
+                                  justifyContent: 'center',
                                   cursor: 'pointer'
                                 }}
                               >
-                                <Edit3 size={13} /> Tahrirlash
+                                <Edit3 size={15} />
                               </button>
                             </td>
                           </tr>
@@ -9215,6 +9950,18 @@ const AdminPage: React.FC = () => {
               )}
             </div>
           </div>
+        )}
+
+        {/* ===== KIRIM / CHIQIM ===== */}
+        {activeTab === 'kirim_chiqim' && (
+          <KirimChiqimSection
+            stores={stores}
+            couriers={courierUsers}
+            defaultCommission={parseFloat(settingDefaultCommission || '10')}
+            defaultDeliveryFee={parseInt(settingDeliveryFee || '15000', 10)}
+            defaultCourierCommission={parseFloat(settingCourierCommission || '0')}
+            adminName={subAdminSession ? `${subAdminSession.name} (@${subAdminSession.username})` : (adminSettings?.name || adminSettings?.username || 'Admin')}
+          />
         )}
 
         {/* ===== SERVICE SYSTEM & MAP BOUNDARY (SERVIS TIZIMI VA XARITASI) ===== */}
@@ -9622,11 +10369,20 @@ const AdminPage: React.FC = () => {
 
                             {/* 7. Kuryer */}
                             <td>
-                              {o.courierName || o.courierUsername ? (
-                                <span style={{ fontSize: 13, fontWeight: 700, color: '#38bdf8', display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
-                                  🚴 {o.courierName || o.courierUsername}
-                                </span>
-                              ) : (
+                              {o.courierName || o.courierUsername ? (() => {
+                                const matchedCourier = courierUsers.find(
+                                  c => (o.courierId && c.id === o.courierId) ||
+                                    (o.courierUsername && c.username === o.courierUsername) ||
+                                    (o.courierName && (c.name === o.courierName || c.username === o.courierName))
+                                );
+                                return (
+                                  <span style={{ fontSize: 13, fontWeight: 700, color: '#38bdf8', display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>
+                                    <span>🚴</span>
+                                    {matchedCourier?.isPro && <Star size={13} fill="#f59e0b" color="#f59e0b" style={{ flexShrink: 0 }} />}
+                                    <span>{o.courierName || o.courierUsername}</span>
+                                  </span>
+                                );
+                              })() : (
                                 <span style={{ color: '#f59e0b', fontWeight: 600 }}>qidirilmoqda</span>
                               )}
                             </td>
@@ -9647,6 +10403,11 @@ const AdminPage: React.FC = () => {
               const storeName = orderStore?.name || selectedOrderModal.storeName || itemStore?.name || (stores.length > 0 ? stores[0].name : "Do'kon");
               
               const assignedCourier = selectedOrderModal.courierName || selectedOrderModal.courierUsername;
+              const matchedModalCourier = assignedCourier ? courierUsers.find(
+                c => (selectedOrderModal.courierId && c.id === selectedOrderModal.courierId) ||
+                  (selectedOrderModal.courierUsername && c.username === selectedOrderModal.courierUsername) ||
+                  (selectedOrderModal.courierName && (c.name === selectedOrderModal.courierName || c.username === selectedOrderModal.courierName))
+              ) : undefined;
               const courierText = assignedCourier ? (selectedOrderModal.courierName || `@${selectedOrderModal.courierUsername}`) : "qidirilmoqda";
 
               const customer = customers.find(c => c.uid === selectedOrderModal.userId || (c.cleanPhone && selectedOrderModal.accountPhone && c.cleanPhone === selectedOrderModal.accountPhone.replace(/\D/g, '')) || (c.cleanPhone && selectedOrderModal.userPhone && c.cleanPhone === selectedOrderModal.userPhone.replace(/\D/g, '')));
@@ -9692,7 +10453,11 @@ const AdminPage: React.FC = () => {
                         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', fontSize: 13, color: '#94a3b8' }}>
                           <span>🏬 Do'kon: <strong style={{ color: '#38bdf8' }}>{storeName}</strong></span>
                           <span>•</span>
-                          <span>🚴 Kuryer: <strong style={{ color: assignedCourier ? '#22c55e' : '#f59e0b' }}>{courierText}</strong></span>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <span>🚴 Kuryer:</span>
+                            {matchedModalCourier?.isPro && <Star size={13} fill="#f59e0b" color="#f59e0b" style={{ flexShrink: 0 }} />}
+                            <strong style={{ color: assignedCourier ? '#22c55e' : '#f59e0b' }}>{courierText}</strong>
+                          </span>
                         </div>
                       </div>
                       <button onClick={() => setSelectedOrderModal(null)} style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: 4 }}>
@@ -10381,8 +11146,9 @@ const AdminPage: React.FC = () => {
                         >
                           <div style={{ flex: 1, minWidth: 0, paddingRight: 10 }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                              <span style={{ fontWeight: 700, fontSize: 14, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                {chat.userName}
+                              <span style={{ fontWeight: 700, fontSize: 14, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                                {courierUsers.find(c => c.id === chat.userId)?.isPro && <Star size={13} fill="#f59e0b" color="#f59e0b" style={{ flexShrink: 0 }} />}
+                                <span>{chat.userName}</span>
                               </span>
                               {timeStr && (
                                 <span style={{ fontSize: 11, color: '#94a3b8', fontWeight: 600, flexShrink: 0, marginLeft: 8 }}>
@@ -10425,7 +11191,13 @@ const AdminPage: React.FC = () => {
                     <div style={{ padding: '12px 18px', borderBottom: '1px solid var(--border-subtle)', fontWeight: 700, display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-elevated)' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                         <MessageSquare size={18} color="var(--primary)" />
-                        <span>Chat: {chats.find(c => c.id === selectedChatId)?.userName}</span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                          <span>Chat:</span>
+                          {courierUsers.find(c => c.id === chats.find(ch => ch.id === selectedChatId)?.userId)?.isPro && (
+                            <Star size={14} fill="#f59e0b" color="#f59e0b" style={{ flexShrink: 0 }} />
+                          )}
+                          <span>{chats.find(c => c.id === selectedChatId)?.userName}</span>
+                        </span>
                       </div>
                       <button
                         type="button"
@@ -10952,6 +11724,8 @@ const AdminPage: React.FC = () => {
         store={selectedStoreModal}
         currentStandardFee={parseInt(settingDeliveryFee || '15000', 10)}
         currentStandardCommission={parseFloat(settingDefaultCommission || '10')}
+        currentStandardMin={settingMinOrderAmount !== '-' && Number(settingMinOrderAmount) > 0 ? Number(settingMinOrderAmount) : null}
+        currentStandardMax={settingMaxOrderAmount !== '-' && Number(settingMaxOrderAmount) > 0 ? Number(settingMaxOrderAmount) : null}
         pendingPriceCount={selectedStoreModal ? pendingPriceProducts.filter(p => p.storeId === selectedStoreModal.id || (selectedStoreModal.kodi && String(p.storeId) === String(selectedStoreModal.kodi))).length : 0}
         onViewPendingPrices={() => {
           if (selectedStoreModal) {

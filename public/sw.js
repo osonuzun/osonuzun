@@ -1,12 +1,16 @@
 // Service Worker for OsonUzun PWA
 // Caching static assets, offline fallback & Push notifications
 
-const CACHE_NAME = 'osonuzun-pwa-v4';
+const CACHE_NAME = 'osonuzun-pwa-v5';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
   '/manifest.json',
-  '/pwa-icon.svg'
+  '/pwa-icon.svg',
+  '/pwa-192x192.png',
+  '/pwa-512x512.png',
+  '/pwa-maskable-512x512.png',
+  '/apple-touch-icon.png'
 ];
 
 self.addEventListener('install', (event) => {
@@ -94,8 +98,8 @@ self.addEventListener('message', (event) => {
     const { title, options } = event.data;
     event.waitUntil(
       self.registration.showNotification(title, {
-        icon: '/pwa-icon.svg',
-        badge: '/pwa-icon.svg',
+        icon: '/pwa-192x192.png',
+        badge: '/pwa-192x192.png',
         vibrate: [500, 200, 500, 200, 800, 200, 800],
         requireInteraction: true,
         ...options,

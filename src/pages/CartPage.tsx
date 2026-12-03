@@ -27,7 +27,11 @@ import {
 } from '../firebase/firestore';
 import { uploadReceiptImage } from '../firebase/storage';
 import { formatUzPhone } from '../utils/validators';
-import { generateCustomOrderId } from '../utils/orderUtils';
+import {
+  generateCustomOrderId,
+  getEffectiveMinOrderAmount,
+  getEffectiveMaxOrderAmount
+} from '../utils/orderUtils';
 import { isPointInPolygon, getPolygonCenter, ServiceBoundaryConfig, LatLngPoint } from '../utils/geoUtils';
 import { Message, Store as StoreType } from '../types';
 import toast from 'react-hot-toast';
@@ -47,6 +51,9 @@ const CartPage: React.FC = () => {
   const [standardDeliveryFee, setStandardDeliveryFee] = useState<number>(15000);
   const [standardStoreCommission, setStandardStoreCommission] = useState<number>(10);
   const [standardCourierCommission, setStandardCourierCommission] = useState<number>(0);
+  const [standardMinOrderAmount, setStandardMinOrderAmount] = useState<number | null>(null);
+  const [standardMaxOrderAmount, setStandardMaxOrderAmount] = useState<number | null>(null);
+  const [standardServiceFee, setStandardServiceFee] = useState<number>(0);
 
   // User form details
   const [userName, setUserName] = useState('');
@@ -259,6 +266,21 @@ const CartPage: React.FC = () => {
         if (settings.cashOrderLimit !== undefined) {
           setCashOrderLimit(settings.cashOrderLimit);
         }
+        setStandardMinOrderAmount(
+          settings.standardMinOrderAmount !== undefined && settings.standardMinOrderAmount !== null && Number(settings.standardMinOrderAmount) > 0
+            ? Number(settings.standardMinOrderAmount)
+            : null
+        );
+        setStandardMaxOrderAmount(
+          settings.standardMaxOrderAmount !== undefined && settings.standardMaxOrderAmount !== null && Number(settings.standardMaxOrderAmount) > 0
+            ? Number(settings.standardMaxOrderAmount)
+            : null
+        );
+        setStandardServiceFee(
+          settings.serviceFee !== undefined && settings.serviceFee !== null && Number(settings.serviceFee) > 0
+            ? Number(settings.serviceFee)
+            : 0
+        );
       }
     });
 
@@ -296,7 +318,9 @@ const CartPage: React.FC = () => {
 
   const isCustomStoreDelivery = cartStores.length > 0 && cartStores[0]?.useStandardDelivery === false && cartStores[0]?.deliveryFee !== undefined;
 
-  const finalTotalPrice = totalPrice + (items.length > 0 ? deliveryFee : 0);
+  const effectiveServiceFee = items.length > 0 && standardServiceFee > 0 ? standardServiceFee : 0;
+
+  const finalTotalPrice = totalPrice + (items.length > 0 ? deliveryFee : 0) + effectiveServiceFee;
 
   // Naqd pul limiti tekshiruvi
   const numericCashLimit = useMemo(() => {
@@ -684,17 +708,20 @@ const CartPage: React.FC = () => {
       return;
     }
 
-    // Har bir do'kon bo'yicha Min va Max summa chegaralarini tekshirish
+    // Har bir do'kon bo'yicha Min va Max summa chegaralarini tekshirish (standart yoki alohida)
     for (const store of cartStores) {
       // Ushbu do'konga tegishli mahsulotlar summasi (yetkazib berish narxidan tashqari)
       const storeItemsTotal = items
         .filter(item => item.storeId === store.id)
         .reduce((sum, item) => sum + (item.price * item.quantity), 0);
 
+      const effectiveMin = getEffectiveMinOrderAmount(store, standardMinOrderAmount);
+      const effectiveMax = getEffectiveMaxOrderAmount(store, standardMaxOrderAmount);
+
       // 1. Min summa tekshiruvi
-      if (store.minOrderAmount !== undefined && store.minOrderAmount !== null && store.minOrderAmount > 0) {
-        if (storeItemsTotal < store.minOrderAmount) {
-          toast.error(`Kechirasiz Hurmatli mijoz Ushbu do'kondan eng kamida ${store.minOrderAmount.toLocaleString('ru-RU')} so'mlik mahsulot buyurtma berish mumkin!`, {
+      if (effectiveMin !== null && effectiveMin > 0) {
+        if (storeItemsTotal < effectiveMin) {
+          toast.error(`Kechirasiz Hurmatli mijoz Ushbu do'kondan eng kamida ${effectiveMin.toLocaleString('ru-RU')} so'mlik mahsulot buyurtma berish mumkin!`, {
             duration: 6000
           });
           return;
@@ -702,9 +729,9 @@ const CartPage: React.FC = () => {
       }
 
       // 2. Max summa tekshiruvi
-      if (store.maxOrderAmount !== undefined && store.maxOrderAmount !== null && store.maxOrderAmount > 0) {
-        if (storeItemsTotal > store.maxOrderAmount) {
-          toast.error(`Kechirasiz Hurmatli mijoz Ushbu do'kondan ko'pi bilan ${store.maxOrderAmount.toLocaleString('ru-RU')} so'mlik mahsulot buyurtma berish mumkin!`, {
+      if (effectiveMax !== null && effectiveMax > 0) {
+        if (storeItemsTotal > effectiveMax) {
+          toast.error(`Kechirasiz Hurmatli mijoz Ushbu do'kondan ko'pi bilan ${effectiveMax.toLocaleString('ru-RU')} so'mlik mahsulot buyurtma berish mumkin!`, {
             duration: 6000
           });
           return;
@@ -756,24 +783,27 @@ const CartPage: React.FC = () => {
       return;
     }
 
-    // Har bir do'kon bo'yicha Min va Max summa chegaralarini tekshirish
+    // Har bir do'kon bo'yicha Min va Max summa chegaralarini tekshirish (standart yoki alohida)
     for (const store of cartStores) {
       const storeItemsTotal = items
         .filter(item => item.storeId === store.id)
         .reduce((sum, item) => sum + (item.price * item.quantity), 0);
 
-      if (store.minOrderAmount !== undefined && store.minOrderAmount !== null && store.minOrderAmount > 0) {
-        if (storeItemsTotal < store.minOrderAmount) {
-          toast.error(`Kechirasiz Hurmatli mijoz Ushbu do'kondan eng kamida ${store.minOrderAmount.toLocaleString('ru-RU')} so'mlik mahsulot buyurtma berish mumkin!`, {
+      const effectiveMin = getEffectiveMinOrderAmount(store, standardMinOrderAmount);
+      const effectiveMax = getEffectiveMaxOrderAmount(store, standardMaxOrderAmount);
+
+      if (effectiveMin !== null && effectiveMin > 0) {
+        if (storeItemsTotal < effectiveMin) {
+          toast.error(`Kechirasiz Hurmatli mijoz Ushbu do'kondan eng kamida ${effectiveMin.toLocaleString('ru-RU')} so'mlik mahsulot buyurtma berish mumkin!`, {
             duration: 6000
           });
           return;
         }
       }
 
-      if (store.maxOrderAmount !== undefined && store.maxOrderAmount !== null && store.maxOrderAmount > 0) {
-        if (storeItemsTotal > store.maxOrderAmount) {
-          toast.error(`Kechirasiz Hurmatli mijoz Ushbu do'kondan ko'pi bilan ${store.maxOrderAmount.toLocaleString('ru-RU')} so'mlik mahsulot buyurtma berish mumkin!`, {
+      if (effectiveMax !== null && effectiveMax > 0) {
+        if (storeItemsTotal > effectiveMax) {
+          toast.error(`Kechirasiz Hurmatli mijoz Ushbu do'kondan ko'pi bilan ${effectiveMax.toLocaleString('ru-RU')} so'mlik mahsulot buyurtma berish mumkin!`, {
             duration: 6000
           });
           return;
@@ -814,7 +844,6 @@ const CartPage: React.FC = () => {
       }
 
       const validatedItems = validation.validatedItems;
-      const validatedFinalTotalPrice = validation.calculatedTotal + (validatedItems.length > 0 ? deliveryFee : 0);
 
       if (paymentMethod === 'card' && receiptFile) {
         toast.loading('Chek yuklanmoqda...', { id: 'receipt' });
@@ -834,6 +863,7 @@ const CartPage: React.FC = () => {
       // Determine immutable snapshot rates at the exact time of order placement
       let freshStandardCommission = standardStoreCommission;
       let freshCourierCommission = standardCourierCommission;
+      let freshServiceFee = standardServiceFee;
       try {
         const freshSettings = await getAdminSettings();
         if (freshSettings) {
@@ -843,10 +873,17 @@ const CartPage: React.FC = () => {
           if (freshSettings.defaultCourierCommission !== undefined) {
             freshCourierCommission = Number(freshSettings.defaultCourierCommission);
           }
+          freshServiceFee =
+            freshSettings.serviceFee !== undefined && freshSettings.serviceFee !== null && Number(freshSettings.serviceFee) > 0
+              ? Number(freshSettings.serviceFee)
+              : 0;
         }
       } catch (e) {
         console.warn('Could not load fresh admin settings, using state:', e);
       }
+
+      const effectiveSystemFee = validatedItems.length > 0 && freshServiceFee > 0 ? freshServiceFee : 0;
+      const validatedFinalTotalPrice = validation.calculatedTotal + (validatedItems.length > 0 ? deliveryFee : 0) + effectiveSystemFee;
 
       const primaryStore = cartStores.find(s => s.id === orderStoreId) || storesList.find(s => s.id === orderStoreId);
       const uniqueStoreNames = Array.from(new Set([
@@ -892,6 +929,7 @@ const CartPage: React.FC = () => {
         comment,
         items: validatedItems,
         deliveryFee: effectiveDeliveryFee,
+        systemFee: effectiveSystemFee,
         totalPrice: validatedFinalTotalPrice,
         status: finalStatus,
         paymentMethod,
@@ -1285,13 +1323,36 @@ const CartPage: React.FC = () => {
                   </span>
                 </div>
 
-                {/* DO'KON MIN / MAX SUMMA CHEGARASI ESLATMASI - FA QAT FALSE HOLATDA KO'RSATILADI */}
+                {/* SERVIS SUMMASI (FAQAT 0 DAN KATTA BO'LSA KO'RSATILADI) */}
+                {effectiveServiceFee > 0 && (
+                  <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    paddingTop: 6,
+                    fontSize: 13,
+                    fontWeight: 700,
+                    color: 'var(--text-secondary)'
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span>🛡️</span>
+                      <span>Servis summasi</span>
+                    </div>
+                    <span style={{ color: 'var(--primary)', fontWeight: 800 }}>
+                      {effectiveServiceFee.toLocaleString('ru-RU')} so'm
+                    </span>
+                  </div>
+                )}
+
+                {/* DO'KON MIN / MAX SUMMA CHEGARASI ESLATMASI - FAQAT FALSE HOLATDA KO'RSATILADI */}
                 {cartStores.map(cs => {
                   const sTotal = items.filter(it => it.storeId === cs.id).reduce((s, it) => s + (it.price * it.quantity), 0);
-                  const hasMin = cs.minOrderAmount !== undefined && cs.minOrderAmount !== null && cs.minOrderAmount > 0;
-                  const hasMax = cs.maxOrderAmount !== undefined && cs.maxOrderAmount !== null && cs.maxOrderAmount > 0;
-                  const isBelowMin = hasMin && sTotal < (cs.minOrderAmount || 0);
-                  const isAboveMax = hasMax && sTotal > (cs.maxOrderAmount || 0);
+                  const effectiveMin = getEffectiveMinOrderAmount(cs, standardMinOrderAmount);
+                  const effectiveMax = getEffectiveMaxOrderAmount(cs, standardMaxOrderAmount);
+                  const hasMin = effectiveMin !== null && effectiveMin > 0;
+                  const hasMax = effectiveMax !== null && effectiveMax > 0;
+                  const isBelowMin = hasMin && sTotal < (effectiveMin || 0);
+                  const isAboveMax = hasMax && sTotal > (effectiveMax || 0);
 
                   // Agar limitga to'g'ri kelsa (hech qanday xatolik bo'lmasa), ortiqcha xabar chiqarilmaydi
                   if (!isBelowMin && !isAboveMax) return null;
@@ -1317,8 +1378,8 @@ const CartPage: React.FC = () => {
                         {isBelowMin ? "⚠️ Do'konning eng kam buyurtma chegarasi:" : "⚠️ Do'konning eng yuqori buyurtma chegarasi:"}
                       </span>
                       <span style={{ fontWeight: 800, color: '#ef4444' }}>
-                        {isBelowMin && cs.minOrderAmount ? `Kamida ${cs.minOrderAmount.toLocaleString('ru-RU')} so'm bo'lishi kerak (Hozir: ${sTotal.toLocaleString('ru-RU')} so'm)` : ''}
-                        {isAboveMax && cs.maxOrderAmount ? `Ko'pi bilan ${cs.maxOrderAmount.toLocaleString('ru-RU')} so'm bo'lishi kerak (Hozir: ${sTotal.toLocaleString('ru-RU')} so'm)` : ''}
+                        {isBelowMin && effectiveMin ? `Kamida ${effectiveMin.toLocaleString('ru-RU')} so'm bo'lishi kerak (Hozir: ${sTotal.toLocaleString('ru-RU')} so'm)` : ''}
+                        {isAboveMax && effectiveMax ? `Ko'pi bilan ${effectiveMax.toLocaleString('ru-RU')} so'm bo'lishi kerak (Hozir: ${sTotal.toLocaleString('ru-RU')} so'm)` : ''}
                       </span>
                     </div>
                   );
@@ -1584,6 +1645,12 @@ const CartPage: React.FC = () => {
                   </span>
                   <span>{deliveryFee.toLocaleString('ru-RU')} so'm</span>
                 </div>
+                {effectiveServiceFee > 0 && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--text-muted)' }}>
+                    <span>Servis summasi:</span>
+                    <span>{effectiveServiceFee.toLocaleString('ru-RU')} so'm</span>
+                  </div>
+                )}
                 <div style={{
                   display: 'flex',
                   justifyContent: 'space-between',

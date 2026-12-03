@@ -284,12 +284,15 @@ export const RatingDetailModal: React.FC<RatingDetailModalProps> = ({
             <div style={{ fontSize: 11, fontWeight: 700, color: '#94a3b8', textTransform: 'uppercase', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
               <Truck size={14} color="#a855f7" /> Kuryer login
             </div>
-            <div style={{ fontSize: 15, fontWeight: 800, color: '#c084fc', fontFamily: 'monospace' }}>
-              @{courierLogin}
+            <div style={{ fontSize: 15, fontWeight: 800, color: '#c084fc', fontFamily: 'monospace', display: 'flex', alignItems: 'center', gap: 5 }}>
+              {courier?.isPro && <Star size={14} fill="#f59e0b" color="#f59e0b" style={{ flexShrink: 0 }} />}
+              <span>@{courierLogin}</span>
             </div>
             {courierName && courierName !== courierLogin && (
-              <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 3 }}>
-                🛵 {courierName}
+              <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 3, display: 'flex', alignItems: 'center', gap: 4 }}>
+                <span>🛵</span>
+                {courier?.isPro && <Star size={12} fill="#f59e0b" color="#f59e0b" style={{ flexShrink: 0 }} />}
+                <span>{courierName}</span>
               </div>
             )}
           </div>

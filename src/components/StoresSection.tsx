@@ -5,43 +5,9 @@ import { defaultStoresList, getProducts, subscribeUserProfiles } from '../fireba
 import { useAuth } from '../App';
 import LoginModal from './LoginModal';
 import RegisterModal from './RegisterModal';
+import { formatHoursString, is24HoursValue } from '../utils/validators';
 
-export { defaultStoresList };
-
-// Helper to format working hours into strict HH:MM - HH:MM or 24/7
-export function formatHoursString(hoursStr?: string): string {
-  if (!hoursStr || !hoursStr.trim()) return '08:00 - 23:00';
-  const str = hoursStr.trim();
-  if (str.toLowerCase().includes('24/7') || str.toLowerCase().includes('24 soat')) {
-    return '24/7';
-  }
-
-  const norm = str.replace(/[–—~]/g, '-');
-  const match = norm.match(/(\d{1,2})[:.]?(\d{2})?\s*[-–—~\s]+\s*(\d{1,2})[:.]?(\d{2})?/);
-
-  if (match) {
-    let startH = parseInt(match[1], 10);
-    let startM = match[2] ? parseInt(match[2], 10) : 0;
-    let endH = parseInt(match[3], 10);
-    let endM = match[4] ? parseInt(match[4], 10) : 0;
-
-    if (!isNaN(startH) && !isNaN(endH)) {
-      startH = Math.min(Math.max(startH, 0), 23);
-      startM = Math.min(Math.max(startM, 0), 59);
-      endH = Math.min(Math.max(endH, 0), 23);
-      endM = Math.min(Math.max(endM, 0), 59);
-
-      const sH = startH.toString().padStart(2, '0');
-      const sM = startM.toString().padStart(2, '0');
-      const eH = endH.toString().padStart(2, '0');
-      const eM = endM.toString().padStart(2, '0');
-
-      return `${sH}:${sM} - ${eH}:${eM}`;
-    }
-  }
-
-  return str;
-}
+export { defaultStoresList, formatHoursString, is24HoursValue };
 
 export interface StoreTimingInfo {
   isOpen: boolean;
@@ -66,7 +32,7 @@ export function getStoreTimingDetails(hoursStr?: string, manualStatus?: 'open' |
     minsUntilClose: 0
   };
 
-  if (hoursText === '24/7' || !hoursText) {
+  if (hoursText === '24/7' || is24HoursValue(hoursStr) || !hoursText) {
     return defaultResult;
   }
 
@@ -722,8 +688,11 @@ export const StoresSection: React.FC<StoresSectionProps> = ({
     return () => clearInterval(timer);
   }, []);
 
+  // Hozircha yashirilgan: mijozlar 100 dan ortiq bo'lganda true qilinadi
+  const showGuestStats = false;
+
   useEffect(() => {
-    if (!user) {
+    if (!user && showGuestStats) {
       // Load products count
       getProducts().then(prods => {
         setIndicatorCounts(prev => ({
@@ -793,8 +762,8 @@ export const StoresSection: React.FC<StoresSectionProps> = ({
   return (
     <div style={{ padding: '8px 0 6px 0', background: '#ffffff', color: '#0f172a' }}>
       <div className="container">
-        {/* Stat Indicators (Shown ONLY for No-Login / Guest View) */}
-        {!user && (
+        {/* Stat Indicators (Shown ONLY for No-Login / Guest View when enabled) */}
+        {!user && showGuestStats && (
           <div style={{
             display: 'grid',
             gridTemplateColumns: 'repeat(3, 1fr)',
@@ -927,7 +896,7 @@ export const StoresSection: React.FC<StoresSectionProps> = ({
             <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: 16, padding: 14, marginBottom: 20 }}>
               <div style={{ fontSize: 13, color: '#64748b', marginBottom: 4 }}>Ushbu do'konning ish vaqti:</div>
               <div style={{ fontSize: 16, fontWeight: 800, color: '#0284c7', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
-                <Clock size={18} /> {closedStoreModal.hours || '08:00 - 23:00'}
+                <Clock size={18} /> {formatHoursString(closedStoreModal.hours)}
               </div>
             </div>
 

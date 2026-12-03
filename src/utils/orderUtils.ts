@@ -1,4 +1,4 @@
-import { Order } from '../types';
+import { Order, Store } from '../types';
 
 /**
  * Generates custom Order ID in format: YYMMDD-XXXXHHMMSS
@@ -118,3 +118,44 @@ export const getOrderStoreItemsPrice = (order: Order, storeId?: string): number 
   return Math.max(0, total - delivery);
 };
 
+export const isStoreUsingStandardMin = (
+  store?: Pick<Store, 'useStandardMinOrder' | 'minOrderAmount'> | null
+): boolean => {
+  if (!store) return true;
+  if (store.useStandardMinOrder !== undefined) {
+    return store.useStandardMinOrder === true;
+  }
+  return !(store.minOrderAmount !== undefined && store.minOrderAmount !== null && Number(store.minOrderAmount) > 0);
+};
+
+export const isStoreUsingStandardMax = (
+  store?: Pick<Store, 'useStandardMaxOrder' | 'maxOrderAmount'> | null
+): boolean => {
+  if (!store) return true;
+  if (store.useStandardMaxOrder !== undefined) {
+    return store.useStandardMaxOrder === true;
+  }
+  return !(store.maxOrderAmount !== undefined && store.maxOrderAmount !== null && Number(store.maxOrderAmount) > 0);
+};
+
+export const getEffectiveMinOrderAmount = (
+  store?: Pick<Store, 'useStandardMinOrder' | 'minOrderAmount'> | null,
+  standardMin?: number | null
+): number | null => {
+  const useStd = isStoreUsingStandardMin(store);
+  const raw = useStd ? standardMin : store?.minOrderAmount;
+  if (raw === undefined || raw === null) return null;
+  const num = Number(raw);
+  return !isNaN(num) && num > 0 ? num : null;
+};
+
+export const getEffectiveMaxOrderAmount = (
+  store?: Pick<Store, 'useStandardMaxOrder' | 'maxOrderAmount'> | null,
+  standardMax?: number | null
+): number | null => {
+  const useStd = isStoreUsingStandardMax(store);
+  const raw = useStd ? standardMax : store?.maxOrderAmount;
+  if (raw === undefined || raw === null) return null;
+  const num = Number(raw);
+  return !isNaN(num) && num > 0 ? num : null;
+};

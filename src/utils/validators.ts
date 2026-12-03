@@ -317,3 +317,71 @@ export const formatUzPhone = (val: string): string => {
   return `+998 (${raw.slice(0, 2)}) ${raw.slice(2, 5)}-${raw.slice(5, 7)}-${raw.slice(7)}`;
 };
 
+/**
+ * Detects whether a working hours string represents 24/7 operation.
+ * Converts any `24{any character(s)}7` variant (e.g., "24.7", "24-7", "24:7", "24 7", "24/7", etc.),
+ * "24 soat", or full-day 00:00-23:59 / 00:00-00:00 ranges.
+ */
+export const is24HoursValue = (hoursStr?: string): boolean => {
+  if (!hoursStr) return false;
+  const str = hoursStr.trim();
+  if (!str) return false;
+
+  if (/(?:^|[^\d:])24[^0-9\r\n]+0?7(?![\d:])/i.test(str)) {
+    return true;
+  }
+
+  if (/\b24\s*soat\b/i.test(str)) {
+    return true;
+  }
+
+  const normalizedClock = str.replace(/[–—~]/g, '-').replace(/\s+/g, ' ');
+  if (/^0?0[:.]00\s*-\s*(?:23[:.]59|0?0[:.]00)$/.test(normalizedClock)) {
+    return true;
+  }
+
+  return false;
+};
+
+/**
+ * Formats working hours into strict "HH:MM - HH:MM" or "24/7".
+ * Any 24{istalgan belgi}7 variant is normalized to "24/7".
+ */
+export const formatHoursString = (hoursStr?: string): string => {
+  if (!hoursStr || !hoursStr.trim()) return '08:00 - 23:00';
+  const str = hoursStr.trim();
+
+  if (is24HoursValue(str)) {
+    return '24/7';
+  }
+
+  const norm = str.replace(/[–—~]/g, '-');
+  const match = norm.match(/(\d{1,2})[:.]?(\d{2})?\s*[-–—~\s]+\s*(\d{1,2})[:.]?(\d{2})?/);
+
+  if (match) {
+    let startH = parseInt(match[1], 10);
+    let startM = match[2] ? parseInt(match[2], 10) : 0;
+    let endH = parseInt(match[3], 10);
+    let endM = match[4] ? parseInt(match[4], 10) : 0;
+
+    if (!isNaN(startH) && !isNaN(endH)) {
+      startH = Math.min(Math.max(startH, 0), 23);
+      startM = Math.min(Math.max(startM, 0), 59);
+      endH = Math.min(Math.max(endH, 0), 23);
+      endM = Math.min(Math.max(endM, 0), 59);
+
+      const sH = startH.toString().padStart(2, '0');
+      const sM = startM.toString().padStart(2, '0');
+      const eH = endH.toString().padStart(2, '0');
+      const eM = endM.toString().padStart(2, '0');
+
+      const formatted = `${sH}:${sM} - ${eH}:${eM}`;
+      if (formatted === '00:00 - 23:59' || formatted === '00:00 - 00:00') {
+        return '24/7';
+      }
+      return formatted;
+    }
+  }
+
+  return str;
+};

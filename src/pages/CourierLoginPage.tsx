@@ -30,6 +30,10 @@ const CourierLoginPage: React.FC = () => {
       const session: CourierSession = {
         id: courier.id!,
         username: courier.username,
+        name: courier.name,
+        avatarUrl: courier.avatarUrl,
+        transportType: courier.transportType || 'Moto',
+        isPro: Boolean(courier.isPro),
         role: 'courier',
       };
       localStorage.setItem('courierSession', JSON.stringify(session));

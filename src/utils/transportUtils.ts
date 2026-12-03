@@ -41,8 +41,18 @@ export const getTransportLabel = (transport?: string | null): string => {
  */
 export const isCourierEligibleForStore = (
   storeOrCourier: any,
-  courierOrStoreTypes: any
+  courierOrStoreTypes: any,
+  isPro?: boolean
 ): boolean => {
+  // Prokuryerlar transport turidan qat'i nazar barcha buyurtmalarni ko'ra oladi va qabul qila oladi
+  if (
+    isPro === true ||
+    (storeOrCourier && typeof storeOrCourier === 'object' && storeOrCourier.isPro === true) ||
+    (courierOrStoreTypes && typeof courierOrStoreTypes === 'object' && courierOrStoreTypes.isPro === true)
+  ) {
+    return true;
+  }
+
   let storeTransportTypes: string[] | undefined;
   let courierTransport: string | undefined;
 

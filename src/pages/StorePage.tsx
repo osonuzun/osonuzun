@@ -4,17 +4,18 @@ import {
   Store as StoreIcon, LogOut, Package, CheckCircle, Clock,
   Phone, MapPin, Search, RefreshCw, AlertCircle, ShoppingBag,
   ChefHat, MessageSquare, Info, User, Tag, ArrowRight, Eye, EyeOff, FileSpreadsheet, Edit3, X,
-  BarChart3, CreditCard, Banknote, Calendar, TrendingUp, DollarSign
+  BarChart3, CreditCard, Banknote, Calendar, TrendingUp, DollarSign, ChevronLeft, ChevronRight, CheckCircle2
 } from 'lucide-react';
 import ExcelImportModal from '../components/ExcelImportModal';
-import { isStoreOpen, getStoreTimingDetails } from '../components/StoresSection';
+import { isStoreOpen, getStoreTimingDetails, formatHoursString, is24HoursValue } from '../components/StoresSection';
 import { ensureAuth } from '../firebase/auth';
 import { updateProduct } from '../firebase/firestore';
 import {
   subscribeAllOrders, getOrderById, getStores, getProductsByStore, updateOrderPreparationStatus, getCategories, updateStore,
-  subscribeStores, subscribeProductsStore, updateOrderStatus, updateOrderReceipt, subscribeAdminSettings
+  subscribeStores, subscribeProductsStore, updateOrderStatus, updateOrderReceipt, subscribeAdminSettings,
+  subscribeStoreSettlements, resolveOrderCreatedAt, toSafeDate
 } from '../firebase/firestore';
-import { Order, StoreSession, Store as StoreType, Product, Category, AdminSettings } from '../types';
+import { Order, StoreSession, Store as StoreType, Product, Category, AdminSettings, StoreSettlement } from '../types';
 import { formatOrderId } from '../utils/orderUtils';
 import { playOrderNotificationSound, stopOrderNotificationSound } from '../utils/audioAlert';
 import {
@@ -22,6 +23,26 @@ import {
   requestNotificationPermission
 } from '../utils/notificationHelper';
 import toast from 'react-hot-toast';
+
+const toStoreDateKey = (d: Date): string => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const STORE_UZ_MONTHS = [
+  'Yanvar', 'Fevral', 'Mart', 'Aprel', 'May', 'Iyun',
+  'Iyul', 'Avgust', 'Sentabr', 'Oktabr', 'Noyabr', 'Dekabr'
+];
+
+const STORE_UZ_WEEKDAYS = ['Ya', 'Du', 'Se', 'Ch', 'Pa', 'Ju', 'Sh'];
+
+const formatStoreDisplayDate = (dateKey: string): string => {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  if (!y || !m || !d) return dateKey;
+  return `${d}-${STORE_UZ_MONTHS[m - 1] || ''}, ${y}`;
+};
 
 export const getOrderStoreItemsPrice = (order: Order, storeId?: string): number => {
   if (order.items && order.items.length > 0) {
@@ -368,7 +389,9 @@ const StorePage: React.FC = () => {
 
   // Tabs & Filters
   const [activeTab, setActiveTab] = useState<'orders' | 'products' | 'reports' | 'profile'>('orders');
-  const [reportDateFilter, setReportDateFilter] = useState<'today' | 'yesterday' | 'all'>('today');
+  const [selectedReportDateKey, setSelectedReportDateKey] = useState<string>(() => toStoreDateKey(new Date()));
+  const [reportWindowOffset, setReportWindowOffset] = useState<number>(0);
+  const [storeSettlements, setStoreSettlements] = useState<StoreSettlement[]>([]);
   const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | 'awaiting_payment' | 'yangi' | 'yigilmoqda' | 'tayyor' | 'yopilgan' | 'cancelled'>('all');
   const [orderDateRangeFilter, setOrderDateRangeFilter] = useState<'today' | '7days' | '30days' | 'all'>('today');
   const [orderSearchQuery, setOrderSearchQuery] = useState('');
@@ -524,10 +547,16 @@ const StorePage: React.FC = () => {
         setStoreProducts(myProds);
       });
 
+      // Subscribe to store daily settlements in real time
+      const unsubSettlements = subscribeStoreSettlements((data) => {
+        setStoreSettlements(data);
+      });
+
       return () => {
         if (typeof unsubAdmin === 'function') unsubAdmin();
         if (typeof unsubStores === 'function') unsubStores();
         if (typeof unsubProducts === 'function') unsubProducts();
+        if (typeof unsubSettlements === 'function') unsubSettlements();
       };
     } catch (err) {
       console.error('Store session parsing error:', err);
@@ -1586,164 +1615,236 @@ const StorePage: React.FC = () => {
 
         {/* TAB 3: HISOBOTLAR (REPORTS) */}
         {activeTab === 'reports' && (() => {
-          const isSameDay = (d1: Date, d2: Date) => {
-            return (
-              d1.getDate() === d2.getDate() &&
-              d1.getMonth() === d2.getMonth() &&
-              d1.getFullYear() === d2.getFullYear()
-            );
-          };
+          const todayKey = toStoreDateKey(new Date());
 
-          const now = new Date();
-          const yesterday = new Date();
-          yesterday.setDate(now.getDate() - 1);
+          // Build 7-day scrollable/shiftable strip centered around today + reportWindowOffset
+          const stripDays = Array.from({ length: 7 }, (_, idx) => {
+            const d = new Date();
+            d.setHours(0, 0, 0, 0);
+            d.setDate(d.getDate() + reportWindowOffset + (idx - 3));
+            const dateKey = toStoreDateKey(d);
+            return {
+              dateKey,
+              dayNum: d.getDate(),
+              weekday: STORE_UZ_WEEKDAYS[d.getDay()],
+              isToday: dateKey === todayKey,
+            };
+          });
 
           const getOrderReportDate = (o: Order): Date => {
-            const raw = o.deliveredAt || o.createdAt;
-            if (!raw) return new Date(0);
-            if (raw instanceof Date) return raw;
-            if (typeof (raw as any)?.toDate === 'function') return (raw as any).toDate();
-            if (typeof (raw as any)?.seconds === 'number') return new Date((raw as any).seconds * 1000);
-            return new Date(raw);
+            return resolveOrderCreatedAt(o, o.id) || toSafeDate(o.createdAt) || toSafeDate(o.deliveredAt) || new Date(0);
           };
 
-          // Faqat muammosiz mijozga yetib borgan, yetkazilgan buyurtmalar hisobotga olinadi
+          // Tanlangan kundagi yetkazilgan buyurtmalar
           const reportOrders = allOrders.filter(order => {
             if (order.status !== 'delivered') return false;
-
-            if (reportDateFilter === 'all') return true;
             const orderDate = getOrderReportDate(order);
-            if (isNaN(orderDate.getTime())) return false;
-
-            if (reportDateFilter === 'today') {
-              return isSameDay(orderDate, now);
-            }
-            if (reportDateFilter === 'yesterday') {
-              return isSameDay(orderDate, yesterday);
-            }
-            return true;
+            if (isNaN(orderDate.getTime()) || orderDate.getTime() === 0) return false;
+            return toStoreDateKey(orderDate) === selectedReportDateKey;
           });
 
           let cashCount = 0;
-          let cashCustomerPaid = 0;
-          let cashStoreSum = 0;
-          let cashDeliverySum = 0;
-          let cashAdminFeeSum = 0;
-
           let cardCount = 0;
-          let cardCustomerPaid = 0;
-          let cardStoreSum = 0;
-          let cardDeliverySum = 0;
-          let cardAdminFeeSum = 0;
-
+          let cashTotal = 0;
+          let cardTotal = 0;
+          let storePureSum = 0;
+          let courierFeeSum = 0;
+          let systemFeeSum = 0;
           let totalAdminFeeSum = 0;
 
           reportOrders.forEach(order => {
             const storeItemsPrice = getOrderStoreItemsPrice(order, session?.id);
             const delivery = Number(order.deliveryFee) || 0;
-            const fullOrderTotal = Number(order.totalPrice) || (storeItemsPrice + delivery);
-
-            // Buyurtmaning yaratilgan paytidagi muzlatilgan komissiyasi
+            const systemFee = Number(order.systemFee) || 0;
             const { adminFee } = getOrderCommissionData(order, session?.id);
+            const orderInflow = storeItemsPrice + delivery + systemFee;
 
+            storePureSum += storeItemsPrice;
+            courierFeeSum += delivery;
+            systemFeeSum += systemFee;
             totalAdminFeeSum += adminFee;
 
             if (order.paymentMethod === 'card') {
               cardCount++;
-              cardCustomerPaid += fullOrderTotal;
-              cardStoreSum += storeItemsPrice;
-              cardDeliverySum += delivery;
-              cardAdminFeeSum += adminFee;
+              cardTotal += orderInflow;
             } else {
               cashCount++;
-              cashCustomerPaid += fullOrderTotal;
-              cashStoreSum += storeItemsPrice;
-              cashDeliverySum += delivery;
-              cashAdminFeeSum += adminFee;
+              cashTotal += orderInflow;
             }
           });
 
           const totalOrdersCount = cashCount + cardCount;
-          const totalCustomerPaid = cashCustomerPaid + cardCustomerPaid; // Kassaga tushgan jami summa
-          const storePureSum = cashStoreSum + cardStoreSum; // Do'kon hisobi (Mahsulotlar jami summasi, yetkazib berishsiz)
-          const adminFeeSum = totalAdminFeeSum; // Platforma ulushi (Buyurtma vaqtidagi tarif bo'yicha)
-          const courierFeeSum = cashDeliverySum + cardDeliverySum; // Kuryer hisobi (Yetkazib berish narxi)
-          const storeNetProfit = Math.max(0, storePureSum - adminFeeSum); // Do'konga qoladigan sof summa (Admin komissiyasi ushlangandan so'ng)
+          // Jami kirim = mahsulot narxi + yetkazish + servis summasi
+          const totalJamiKirim = storePureSum + courierFeeSum + systemFeeSum;
+          // Jami chiqim (admin oladigan summa) = sotuv foizi + yetkazish + servis summasi
+          const totalJamiChiqim = totalAdminFeeSum + courierFeeSum + systemFeeSum;
+          // Do'kon sof daromadi
+          const storeNetProfit = Math.max(0, totalJamiKirim - totalJamiChiqim);
 
-          const cashPercent = totalCustomerPaid > 0 ? Math.round((cashCustomerPaid / totalCustomerPaid) * 100) : 0;
-          const cardPercent = totalCustomerPaid > 0 ? 100 - cashPercent : 0;
+          // Admin tomonidan pul olingan/olinmaganligini tekshirish
+          const daySettlement = storeSettlements.find(st => {
+            if (st.dateKey !== selectedReportDateKey) return false;
+            if (session?.id && st.storeId === session.id) return true;
+            if (storeDetails?.id && st.storeId === storeDetails.id) return true;
+            if (session?.login && st.storeLogin && st.storeLogin === session.login) return true;
+            return false;
+          }) || null;
+
+          const isSettledToAdmin = Boolean(
+            totalOrdersCount > 0 &&
+            daySettlement &&
+            daySettlement.status === 'settled' &&
+            (Number(daySettlement.receivedAmount) || 0) >= totalJamiChiqim
+          );
 
           return (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              
-              {/* DATE FILTER HEADER */}
+
+              {/* div:nth-of-type(1) -> DATE FILTER HEADER */}
               <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 16, padding: 14, boxShadow: '0 2px 6px rgba(0,0,0,0.02)' }}>
+                {/* div:nth-of-type(1) -> Header Title & Selected Date Badge */}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
                   <h3 style={{ margin: 0, fontSize: 16, fontWeight: 800, color: '#0f172a', display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <BarChart3 size={18} color="#0284c7" /> Tushum va To'lovlar Hisoboti
+                    <BarChart3 size={18} color="#0284c7" /> Kunlik Hisobotlar
                   </h3>
-                  <div style={{ fontSize: 11, color: '#64748b', fontWeight: 700, background: '#f1f5f9', padding: '4px 10px', borderRadius: 20 }}>
-                    📅 {reportDateFilter === 'today' ? "Bugungi kun" : reportDateFilter === 'yesterday' ? "Kechagi kun" : "Barcha davr"}
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedReportDateKey(todayKey);
+                      setReportWindowOffset(0);
+                    }}
+                    style={{
+                      fontSize: 11,
+                      color: selectedReportDateKey === todayKey ? '#15803d' : '#0284c7',
+                      fontWeight: 800,
+                      background: selectedReportDateKey === todayKey ? '#dcfce7' : '#e0f2fe',
+                      border: `1px solid ${selectedReportDateKey === todayKey ? '#86efac' : '#bae6fd'}`,
+                      padding: '4px 10px',
+                      borderRadius: 20,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    📅 {formatStoreDisplayDate(selectedReportDateKey)}{selectedReportDateKey === todayKey ? ' (Bugun)' : ''}
+                  </button>
                 </div>
 
-                {/* Filter pills */}
-                <div style={{ display: 'flex', gap: 6 }}>
+                {/* div:nth-of-type(2) -> 7-Day Shiftable Date Strip (CSS selector 1) */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
                   <button
-                    onClick={() => setReportDateFilter('today')}
+                    type="button"
+                    onClick={() => setReportWindowOffset(prev => prev - 7)}
                     style={{
-                      flex: 1,
-                      padding: '7px 10px',
-                      borderRadius: 8,
-                      fontSize: 12,
-                      fontWeight: 700,
-                      border: '1px solid',
-                      borderColor: reportDateFilter === 'today' ? '#0284c7' : '#cbd5e1',
-                      background: reportDateFilter === 'today' ? '#0284c7' : '#f8fafc',
-                      color: reportDateFilter === 'today' ? '#fff' : '#475569',
-                      cursor: 'pointer'
+                      width: 30,
+                      height: 46,
+                      borderRadius: 10,
+                      border: '1px solid #cbd5e1',
+                      background: '#f8fafc',
+                      color: '#334155',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      flexShrink: 0,
                     }}
+                    title="Oldingi 7 kun"
                   >
-                    Bugun
+                    <ChevronLeft size={16} />
                   </button>
+
+                  <div style={{
+                    flex: 1,
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(7, minmax(36px, 1fr))',
+                    gap: 5,
+                    overflowX: 'auto',
+                    scrollbarWidth: 'none',
+                  }}>
+                    {stripDays.map((day) => {
+                      const isSelected = day.dateKey === selectedReportDateKey;
+                      let bg = '#f8fafc';
+                      let border = '1px solid #cbd5e1';
+                      let color = '#334155';
+                      let subColor = '#64748b';
+                      let shadow = 'none';
+
+                      if (day.isToday) {
+                        if (isSelected) {
+                          bg = '#16a34a';
+                          border = '1.5px solid #15803d';
+                          color = '#ffffff';
+                          subColor = '#dcfce7';
+                          shadow = '0 3px 10px rgba(22, 163, 74, 0.35)';
+                        } else {
+                          bg = '#dcfce7';
+                          border = '1.5px solid #22c55e';
+                          color = '#15803d';
+                          subColor = '#166534';
+                        }
+                      } else if (isSelected) {
+                        bg = '#0284c7';
+                        border = '1.5px solid #0369a1';
+                        color = '#ffffff';
+                        subColor = '#e0f2fe';
+                        shadow = '0 3px 10px rgba(2, 132, 199, 0.3)';
+                      }
+
+                      return (
+                        <button
+                          key={day.dateKey}
+                          type="button"
+                          onClick={() => setSelectedReportDateKey(day.dateKey)}
+                          style={{
+                            height: 46,
+                            borderRadius: 10,
+                            border,
+                            background: bg,
+                            color,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 1,
+                            padding: '2px 0',
+                            boxShadow: shadow,
+                            transition: 'all 0.15s ease',
+                          }}
+                        >
+                          <span style={{ fontSize: 9, fontWeight: 700, color: subColor, lineHeight: 1 }}>
+                            {day.weekday}
+                          </span>
+                          <span style={{ fontSize: 15, fontWeight: 900, lineHeight: 1.15 }}>
+                            {day.dayNum}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
                   <button
-                    onClick={() => setReportDateFilter('yesterday')}
+                    type="button"
+                    onClick={() => setReportWindowOffset(prev => prev + 7)}
                     style={{
-                      flex: 1,
-                      padding: '7px 10px',
-                      borderRadius: 8,
-                      fontSize: 12,
-                      fontWeight: 700,
-                      border: '1px solid',
-                      borderColor: reportDateFilter === 'yesterday' ? '#0284c7' : '#cbd5e1',
-                      background: reportDateFilter === 'yesterday' ? '#0284c7' : '#f8fafc',
-                      color: reportDateFilter === 'yesterday' ? '#fff' : '#475569',
-                      cursor: 'pointer'
+                      width: 30,
+                      height: 46,
+                      borderRadius: 10,
+                      border: '1px solid #cbd5e1',
+                      background: '#f8fafc',
+                      color: '#334155',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      flexShrink: 0,
                     }}
+                    title="Keyingi 7 kun"
                   >
-                    Kecha
-                  </button>
-                  <button
-                    onClick={() => setReportDateFilter('all')}
-                    style={{
-                      flex: 1,
-                      padding: '7px 10px',
-                      borderRadius: 8,
-                      fontSize: 12,
-                      fontWeight: 700,
-                      border: '1px solid',
-                      borderColor: reportDateFilter === 'all' ? '#0284c7' : '#cbd5e1',
-                      background: reportDateFilter === 'all' ? '#0284c7' : '#f8fafc',
-                      color: reportDateFilter === 'all' ? '#fff' : '#475569',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    Barchasi
+                    <ChevronRight size={16} />
                   </button>
                 </div>
               </div>
 
-              {/* OVERALL TOTAL BANNER (Kassaga tushgan jami summa) */}
+              {/* div:nth-of-type(2) -> JAMI KIRIM BANNER (CSS selector 3) */}
               <div style={{
                 background: 'linear-gradient(135deg, #0284c7, #1e40af)',
                 borderRadius: 16,
@@ -1751,205 +1852,139 @@ const StorePage: React.FC = () => {
                 color: '#ffffff',
                 boxShadow: '0 4px 14px rgba(2, 132, 199, 0.25)'
               }}>
-                <div style={{ fontSize: 12, opacity: 0.9, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                  Kassaga Tushgan Jami Summa (Mijoz to'lagan)
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <div style={{ fontSize: 12, opacity: 0.92, fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                    Jami kirim
+                  </div>
+                  <div style={{ fontSize: 11, fontWeight: 700, background: 'rgba(255,255,255,0.16)', padding: '2px 9px', borderRadius: 12 }}>
+                    📦 {totalOrdersCount} ta (💵 {cashCount} • 💳 {cardCount})
+                  </div>
                 </div>
-                <div style={{ fontSize: 26, fontWeight: 900, marginTop: 4, letterSpacing: '-0.5px' }}>
-                  {totalCustomerPaid.toLocaleString()} so'm
+                <div style={{ fontSize: 26, fontWeight: 900, marginTop: 4, letterSpacing: '-0.5px', fontFamily: 'monospace' }}>
+                  {totalJamiKirim.toLocaleString()} so'm
                 </div>
-                <div style={{ fontSize: 11, opacity: 0.9, marginTop: 6, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
-                  <span>📦 Jami buyurtmalar: <strong>{totalOrdersCount} ta</strong></span>
-                  <span>ℹ️ Mahsulotlar + Yetkazib berish xizmati</span>
+                <div style={{ fontSize: 11, opacity: 0.92, marginTop: 6, lineHeight: 1.4 }}>
+                  Mahsulot ({storePureSum.toLocaleString()}) + Yetkazish ({courierFeeSum.toLocaleString()}) + Servis ({systemFeeSum.toLocaleString()})
+                </div>
+                <div style={{
+                  marginTop: 8,
+                  paddingTop: 7,
+                  borderTop: '1px solid rgba(255, 255, 255, 0.2)',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 6,
+                  opacity: 0.96,
+                }}>
+                  <span>💵 Naqd ({cashTotal.toLocaleString()}) + 💳 Karta ({cardTotal.toLocaleString()}) so'm</span>
                 </div>
               </div>
 
-              {/* 3 TA ASOSIY HISOB TAQSIMOTI */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 10 }}>
-                
-                {/* 1. DO'KON HISOBI */}
-                <div style={{
-                  background: '#ffffff',
-                  border: '1.5px solid #0284c7',
-                  borderRadius: 14,
-                  padding: 12,
-                  boxShadow: '0 2px 8px rgba(2, 132, 199, 0.08)'
-                }}>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: '#0284c7', textTransform: 'uppercase', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
-                    🏬 Do'kon hisobi
+              {/* div:nth-of-type(3) -> SIMPLIFIED CHIQIM + SOF DAROMAD + STATUS (CSS selector 2) */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                  {/* Jami chiqim (admin oladigan summa) */}
+                  <div style={{
+                    background: '#ffffff',
+                    border: '1.5px solid #f59e0b',
+                    borderRadius: 14,
+                    padding: 13,
+                    boxShadow: '0 2px 8px rgba(245, 158, 11, 0.08)'
+                  }}>
+                    <div style={{ fontSize: 11, fontWeight: 800, color: '#d97706', textTransform: 'uppercase', marginBottom: 4 }}>
+                      📤 Jami chiqim
+                    </div>
+                    <div style={{ fontSize: 18, fontWeight: 900, color: '#b45309', fontFamily: 'monospace' }}>
+                      {totalJamiChiqim.toLocaleString()} so'm
+                    </div>
+                    <div style={{ fontSize: 10, color: '#64748b', marginTop: 4, lineHeight: 1.35 }}>
+                      Admin oladi: {totalAdminFeeSum.toLocaleString()} ({currentStoreCommissionRate}%) + {courierFeeSum.toLocaleString()} + {systemFeeSum.toLocaleString()}
+                    </div>
                   </div>
-                  <div style={{ fontSize: 16, fontWeight: 900, color: '#0f172a' }}>
-                    {storePureSum.toLocaleString()} so'm
-                  </div>
-                  <div style={{ fontSize: 10, color: '#64748b', marginTop: 4, lineHeight: 1.3 }}>
-                    Mahsulotlar jami summasi (yetkazishsiz)
+
+                  {/* Do'kon sof daromadi */}
+                  <div style={{
+                    background: 'linear-gradient(135deg, #ecfdf5, #ffffff)',
+                    border: '1.5px solid #10b981',
+                    borderRadius: 14,
+                    padding: 13,
+                    boxShadow: '0 2px 8px rgba(16, 185, 129, 0.12)'
+                  }}>
+                    <div style={{ fontSize: 11, fontWeight: 800, color: '#059669', textTransform: 'uppercase', marginBottom: 4 }}>
+                      💰 Do'kon sof daromadi
+                    </div>
+                    <div style={{ fontSize: 18, fontWeight: 900, color: '#047857', fontFamily: 'monospace' }}>
+                      {storeNetProfit.toLocaleString()} so'm
+                    </div>
+                    <div style={{ fontSize: 10, color: '#059669', marginTop: 4, lineHeight: 1.35, fontWeight: 600 }}>
+                      Do'konga qoladigan sof foyda
+                    </div>
                   </div>
                 </div>
 
-                {/* 2. ADMIN HISOBI */}
+                {/* Admin pulni olgani yoki olmagani haqida bosilmaydigan izohli tugma */}
                 <div style={{
                   background: '#ffffff',
-                  border: '1.5px solid #f59e0b',
+                  border: `1px solid ${isSettledToAdmin ? '#86efac' : '#cbd5e1'}`,
                   borderRadius: 14,
-                  padding: 12,
-                  boxShadow: '0 2px 8px rgba(245, 158, 11, 0.08)'
+                  padding: '12px 14px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 10,
+                  boxShadow: '0 2px 6px rgba(0,0,0,0.02)',
                 }}>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: '#d97706', textTransform: 'uppercase', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
-                    👑 Admin hisobi ({currentStoreCommissionRate}%)
-                  </div>
-                  <div style={{ fontSize: 16, fontWeight: 900, color: '#d97706' }}>
-                    {adminFeeSum.toLocaleString()} so'm
-                  </div>
-                  <div style={{ fontSize: 10, color: '#64748b', marginTop: 4, lineHeight: 1.3 }}>
-                    Platforma xizmati komissiyasi
-                  </div>
-                </div>
-
-                {/* 3. KURYER HISOBI */}
-                <div style={{
-                  background: '#ffffff',
-                  border: '1.5px solid #059669',
-                  borderRadius: 14,
-                  padding: 12,
-                  boxShadow: '0 2px 8px rgba(5, 150, 105, 0.08)'
-                }}>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: '#059669', textTransform: 'uppercase', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
-                    🛵 Kuryer hisobi
-                  </div>
-                  <div style={{ fontSize: 16, fontWeight: 900, color: '#059669' }}>
-                    {courierFeeSum.toLocaleString()} so'm
-                  </div>
-                  <div style={{ fontSize: 10, color: '#64748b', marginTop: 4, lineHeight: 1.3 }}>
-                    Yetkazib berish xizmati haqi
-                  </div>
-                </div>
-
-                {/* 4. DO'KON SOF DAROMADI */}
-                <div style={{
-                  background: 'linear-gradient(135deg, #ecfdf5, #ffffff)',
-                  border: '1.5px solid #10b981',
-                  borderRadius: 14,
-                  padding: 12,
-                  boxShadow: '0 2px 8px rgba(16, 185, 129, 0.12)'
-                }}>
-                  <div style={{ fontSize: 11, fontWeight: 800, color: '#059669', textTransform: 'uppercase', marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
-                    💰 Do'kon sof daromadi
-                  </div>
-                  <div style={{ fontSize: 16, fontWeight: 900, color: '#047857' }}>
-                    {storeNetProfit.toLocaleString()} so'm
-                  </div>
-                  <div style={{ fontSize: 10, color: '#059669', marginTop: 4, lineHeight: 1.3, fontWeight: 600 }}>
-                    Admin komissiyasi ushlangandan so'ng
-                  </div>
-                </div>
-
-              </div>
-
-              {/* BREAKDOWN CARDS: NAQD & KARTA */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                
-                {/* NAQD CARD */}
-                <div style={{
-                  background: '#ffffff',
-                  border: '1px solid #10b981',
-                  borderRadius: 14,
-                  padding: 14,
-                  boxShadow: '0 2px 8px rgba(16, 185, 129, 0.08)'
-                }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <div style={{ width: 28, height: 28, borderRadius: 8, background: 'rgba(16, 185, 129, 0.12)', color: '#059669', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                        <Banknote size={16} />
+                  <div style={{ flex: 1, minWidth: 180 }}>
+                    <div style={{ fontSize: 12, fontWeight: 800, color: isSettledToAdmin ? '#15803d' : '#0f172a' }}>
+                      {isSettledToAdmin
+                        ? "Admin ushbu kungi chiqim summasini qabul qilgan"
+                        : totalOrdersCount > 0
+                          ? "Admin kun yakunida chiqim summasini olib tasdiqlashi kutilmoqda"
+                          : "Ushbu sanada yetkazilgan buyurtmalar mavjud emas"}
+                    </div>
+                    {isSettledToAdmin && daySettlement?.settledAt && (
+                      <div style={{ fontSize: 10, color: '#64748b', marginTop: 2 }}>
+                        Tasdiqlangan vaqt: {new Date(daySettlement.settledAt).toLocaleString('uz-UZ')}
                       </div>
-                      <span style={{ fontSize: 13, fontWeight: 800, color: '#0f172a' }}>Naqd to'lov</span>
-                    </div>
-                    <span style={{ fontSize: 11, color: '#64748b', fontWeight: 700 }}>
-                      {cashCount} ta
-                    </span>
+                    )}
                   </div>
 
-                  <div style={{ fontSize: 18, fontWeight: 900, color: '#059669' }}>
-                    {cashCustomerPaid.toLocaleString()} so'm
-                  </div>
-                  <div style={{ fontSize: 10, color: '#64748b', marginBottom: 8 }}>
-                    Mijoz to'lagan jami summa
-                  </div>
-
-                  <div style={{ borderTop: '1px dashed #e2e8f0', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 3, fontSize: 11, color: '#475569' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span>🏬 Do'kon:</span>
-                      <strong style={{ color: '#0f172a' }}>{cashStoreSum.toLocaleString()}</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span>👑 Admin ulushi:</span>
-                      <strong style={{ color: '#d97706' }}>{cashAdminFeeSum.toLocaleString()}</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span>🛵 Kuryer:</span>
-                      <strong style={{ color: '#059669' }}>{cashDeliverySum.toLocaleString()}</strong>
-                    </div>
-                  </div>
+                  <button
+                    type="button"
+                    disabled
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '8px 14px',
+                      borderRadius: 10,
+                      border: isSettledToAdmin ? '1px solid #22c55e' : '1px solid #0ea5e9',
+                      background: isSettledToAdmin ? '#dcfce7' : '#e0f2fe',
+                      color: isSettledToAdmin ? '#15803d' : '#0284c7',
+                      fontSize: 12,
+                      fontWeight: 800,
+                      cursor: 'default',
+                      opacity: 1,
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {isSettledToAdmin ? (
+                      <>
+                        <CheckCircle2 size={15} /> Adminga berilgan
+                      </>
+                    ) : (
+                      <>
+                        <Clock size={15} /> Kutilmoqda
+                      </>
+                    )}
+                  </button>
                 </div>
-
-                {/* KARTA CARD */}
-                <div style={{
-                  background: '#ffffff',
-                  border: '1px solid #9333ea',
-                  borderRadius: 14,
-                  padding: 14,
-                  boxShadow: '0 2px 8px rgba(147, 51, 234, 0.08)'
-                }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <div style={{ width: 28, height: 28, borderRadius: 8, background: 'rgba(147, 51, 234, 0.12)', color: '#9333ea', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                        <CreditCard size={16} />
-                      </div>
-                      <span style={{ fontSize: 13, fontWeight: 800, color: '#0f172a' }}>Kartali to'lov</span>
-                    </div>
-                    <span style={{ fontSize: 11, color: '#64748b', fontWeight: 700 }}>
-                      {cardCount} ta
-                    </span>
-                  </div>
-
-                  <div style={{ fontSize: 18, fontWeight: 900, color: '#9333ea' }}>
-                    {cardCustomerPaid.toLocaleString()} so'm
-                  </div>
-                  <div style={{ fontSize: 10, color: '#64748b', marginBottom: 8 }}>
-                    Mijoz to'lagan jami summa
-                  </div>
-
-                  <div style={{ borderTop: '1px dashed #e2e8f0', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 3, fontSize: 11, color: '#475569' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span>🏬 Do'kon:</span>
-                      <strong style={{ color: '#0f172a' }}>{cardStoreSum.toLocaleString()}</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span>👑 Admin ulushi:</span>
-                      <strong style={{ color: '#d97706' }}>{cardAdminFeeSum.toLocaleString()}</strong>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span>🛵 Kuryer:</span>
-                      <strong style={{ color: '#059669' }}>{cardDeliverySum.toLocaleString()}</strong>
-                    </div>
-                  </div>
-                </div>
-
               </div>
 
-              {/* RATIO VISUAL BAR */}
-              {totalCustomerPaid > 0 && (
-                <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 14, padding: 12 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 700, marginBottom: 6 }}>
-                    <span style={{ color: '#059669' }}>💵 Naqd: {cashPercent}% ({cashCustomerPaid.toLocaleString()} so'm)</span>
-                    <span style={{ color: '#9333ea' }}>💳 Karta: {cardPercent}% ({cardCustomerPaid.toLocaleString()} so'm)</span>
-                  </div>
-                  <div style={{ width: '100%', height: 8, background: '#f1f5f9', borderRadius: 4, overflow: 'hidden', display: 'flex' }}>
-                    <div style={{ width: `${cashPercent}%`, background: '#10b981', height: '100%' }} />
-                    <div style={{ width: `${cardPercent}%`, background: '#9333ea', height: '100%' }} />
-                  </div>
-                </div>
-              )}
-
-              {/* ORDER DETAILS LIST FOR THE PERIOD */}
+              {/* ORDER DETAILS LIST FOR THE SELECTED DAY */}
               <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 16, padding: 14, boxShadow: '0 2px 6px rgba(0,0,0,0.02)' }}>
                 <h4 style={{ margin: '0 0 10px 0', fontSize: 14, fontWeight: 800, color: '#0f172a' }}>
                   Yetkazilgan buyurtmalar ro'yxati ({reportOrders.length})
@@ -1957,14 +1992,15 @@ const StorePage: React.FC = () => {
 
                 {reportOrders.length === 0 ? (
                   <div style={{ textAlign: 'center', padding: '24px 10px', color: '#64748b', fontSize: 12 }}>
-                    Ushbu davrda yetkazilgan buyurtmalar mavjud emas.
+                    Ushbu kunda yetkazilgan buyurtmalar mavjud emas.
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                     {reportOrders.map(ord => {
-                      const { storeItemsPrice, commRate, adminFee } = getOrderCommissionData(ord, session?.id);
+                      const { storeItemsPrice, adminFee, storeNet } = getOrderCommissionData(ord, session?.id);
                       const delivery = Number(ord.deliveryFee) || 0;
-                      const fullOrderTotal = Number(ord.totalPrice) || (storeItemsPrice + delivery);
+                      const systemFee = Number(ord.systemFee) || 0;
+                      const orderInflow = storeItemsPrice + delivery + systemFee;
                       const isCard = ord.paymentMethod === 'card';
 
                       return (
@@ -1999,16 +2035,14 @@ const StorePage: React.FC = () => {
                               </span>
                             </div>
 
-                            <div style={{ fontSize: 14, fontWeight: 900, color: '#059669' }}>
-                              Jami: {fullOrderTotal.toLocaleString()} so'm
+                            <div style={{ fontSize: 14, fontWeight: 900, color: '#0284c7' }}>
+                              Kirim: {orderInflow.toLocaleString()} so'm
                             </div>
                           </div>
 
-                          {/* TAQSIMOT HISOBI */}
                           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: '#64748b', borderTop: '1px dashed #e2e8f0', paddingTop: 4, flexWrap: 'wrap', gap: 4 }}>
-                            <span>Do'kon: <strong style={{ color: '#0f172a' }}>{storeItemsPrice.toLocaleString()}</strong></span>
-                            <span>Admin({commRate}%): <strong style={{ color: '#d97706' }}>{adminFee.toLocaleString()}</strong></span>
-                            <span>Kuryer: <strong style={{ color: '#0284c7' }}>{delivery.toLocaleString()}</strong></span>
+                            <span>Chiqim: <strong style={{ color: '#d97706' }}>{adminFee.toLocaleString()} + {delivery.toLocaleString()}{systemFee > 0 ? ` + ${systemFee.toLocaleString()}` : ''}</strong></span>
+                            <span>Sof foyda: <strong style={{ color: '#059669' }}>{storeNet.toLocaleString()}</strong></span>
                             <span style={{ fontSize: 10, color: '#94a3b8' }}>
                               {ord.createdAt ? new Date(ord.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—'}
                             </span>
@@ -2133,101 +2167,121 @@ const StorePage: React.FC = () => {
             </div>
 
             {/* 3-BLOK: ISH VAQTI VA TUGMALAR (MANTIQAN AVTOMATIK VA TAYMER BO'YICHA) */}
-            <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 16, padding: 18, boxShadow: '0 2px 6px rgba(0,0,0,0.02)' }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #f1f5f9', paddingBottom: 12 }}>
-                  <span style={{ color: '#64748b', fontSize: 13, fontWeight: 600 }}>ish vaqti:</span>
-                  <span style={{ color: '#0284c7', fontWeight: 800, fontSize: 15, fontFamily: 'monospace' }}>
-                    {storeDetails?.hours || '08:00 - 23:00'}
-                  </span>
-                </div>
+            {(() => {
+              const formattedHours = formatHoursString(storeDetails?.hours);
+              const is24Hours =
+                timingInfo.hoursText === '24/7' ||
+                formattedHours === '24/7' ||
+                is24HoursValue(storeDetails?.hours);
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                  <button
-                    disabled={!timingInfo.canEarlyOpen}
-                    onClick={() => handleSetManualStatus('open')}
-                    title={
-                      timingInfo.canEarlyOpen
-                        ? "Ish vaqtigacha 1 soatdan kam vaqt qoldi. Do'konni ertaroq ochishingiz mumkin."
-                        : "Ochilish vaqtiga 1 soatdan kam vaqt qolganda aktiv bo'ladi."
-                    }
-                    style={{
-                      padding: '12px 14px',
-                      borderRadius: 12,
-                      fontWeight: 800,
-                      fontSize: 13,
-                      border: 'none',
-                      cursor: timingInfo.canEarlyOpen ? 'pointer' : 'not-allowed',
-                      background: timingInfo.canEarlyOpen
-                        ? 'linear-gradient(135deg, #16a34a, #22c55e)'
-                        : '#e2e8f0',
-                      color: timingInfo.canEarlyOpen ? '#ffffff' : '#94a3b8',
-                      opacity: timingInfo.canEarlyOpen ? 1 : 0.65,
-                      boxShadow: timingInfo.canEarlyOpen ? '0 4px 12px rgba(34, 197, 94, 0.25)' : 'none',
+              return (
+                <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: 16, padding: 18, boxShadow: '0 2px 6px rgba(0,0,0,0.02)' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+                    <div style={{
                       display: 'flex',
+                      justifyContent: 'space-between',
                       alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 6
-                    }}
-                  >
-                    🟢 Oldinroq ochish
-                  </button>
+                      borderBottom: is24Hours ? 'none' : '1px solid #f1f5f9',
+                      paddingBottom: is24Hours ? 0 : 12,
+                    }}>
+                      <span style={{ color: '#64748b', fontSize: 13, fontWeight: 600 }}>ish vaqti:</span>
+                      <span style={{ color: '#0284c7', fontWeight: 800, fontSize: 15, fontFamily: 'monospace' }}>
+                        {formattedHours}
+                      </span>
+                    </div>
 
-                  <button
-                    disabled={!timingInfo.canEarlyClose}
-                    onClick={() => handleSetManualStatus('closed')}
-                    title={
-                      timingInfo.canEarlyClose
-                        ? "Yopilish vaqtiga 1 soatdan kam vaqt qoldi. Do'konni ertaroq yopishingiz mumkin."
-                        : "Yopilish vaqtiga 1 soatdan kam vaqt qolganda aktiv bo'ladi."
-                    }
-                    style={{
-                      padding: '12px 14px',
-                      borderRadius: 12,
-                      fontWeight: 800,
-                      fontSize: 13,
-                      border: 'none',
-                      cursor: timingInfo.canEarlyClose ? 'pointer' : 'not-allowed',
-                      background: timingInfo.canEarlyClose
-                        ? 'linear-gradient(135deg, #dc2626, #ef4444)'
-                        : '#e2e8f0',
-                      color: timingInfo.canEarlyClose ? '#ffffff' : '#94a3b8',
-                      opacity: timingInfo.canEarlyClose ? 1 : 0.65,
-                      boxShadow: timingInfo.canEarlyClose ? '0 4px 12px rgba(239, 68, 68, 0.25)' : 'none',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 6
-                    }}
-                  >
-                    🔴 Oldinroq yopish
-                  </button>
+                    {!is24Hours && (
+                      <>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                          <button
+                            disabled={!timingInfo.canEarlyOpen}
+                            onClick={() => handleSetManualStatus('open')}
+                            title={
+                              timingInfo.canEarlyOpen
+                                ? "Ish vaqtigacha 1 soatdan kam vaqt qoldi. Do'konni ertaroq ochishingiz mumkin."
+                                : "Ochilish vaqtiga 1 soatdan kam vaqt qolganda aktiv bo'ladi."
+                            }
+                            style={{
+                              padding: '12px 14px',
+                              borderRadius: 12,
+                              fontWeight: 800,
+                              fontSize: 13,
+                              border: 'none',
+                              cursor: timingInfo.canEarlyOpen ? 'pointer' : 'not-allowed',
+                              background: timingInfo.canEarlyOpen
+                                ? 'linear-gradient(135deg, #16a34a, #22c55e)'
+                                : '#e2e8f0',
+                              color: timingInfo.canEarlyOpen ? '#ffffff' : '#94a3b8',
+                              opacity: timingInfo.canEarlyOpen ? 1 : 0.65,
+                              boxShadow: timingInfo.canEarlyOpen ? '0 4px 12px rgba(34, 197, 94, 0.25)' : 'none',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 6
+                            }}
+                          >
+                            🟢 Oldinroq ochish
+                          </button>
+
+                          <button
+                            disabled={!timingInfo.canEarlyClose}
+                            onClick={() => handleSetManualStatus('closed')}
+                            title={
+                              timingInfo.canEarlyClose
+                                ? "Yopilish vaqtiga 1 soatdan kam vaqt qoldi. Do'konni ertaroq yopishingiz mumkin."
+                                : "Yopilish vaqtiga 1 soatdan kam vaqt qolganda aktiv bo'ladi."
+                            }
+                            style={{
+                              padding: '12px 14px',
+                              borderRadius: 12,
+                              fontWeight: 800,
+                              fontSize: 13,
+                              border: 'none',
+                              cursor: timingInfo.canEarlyClose ? 'pointer' : 'not-allowed',
+                              background: timingInfo.canEarlyClose
+                                ? 'linear-gradient(135deg, #dc2626, #ef4444)'
+                                : '#e2e8f0',
+                              color: timingInfo.canEarlyClose ? '#ffffff' : '#94a3b8',
+                              opacity: timingInfo.canEarlyClose ? 1 : 0.65,
+                              boxShadow: timingInfo.canEarlyClose ? '0 4px 12px rgba(239, 68, 68, 0.25)' : 'none',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 6
+                            }}
+                          >
+                            🔴 Oldinroq yopish
+                          </button>
+                        </div>
+
+                        <div style={{ fontSize: 11, color: '#64748b', background: '#f8fafc', padding: '10px 12px', borderRadius: 10, border: '1px solid #e2e8f0', lineHeight: 1.5 }}>
+                          💡 <strong>Avto ish rejim:</strong> Oldinroq ochish tugmasi ochilish vaqtiga 1 soatdan kam qolganda, Oldinroq yopish tugmasi yopilish vaqtiga 1 soatdan kam qolganda aktiv bo'ladi. Agar tugmalar bosilmasa, do'kon avtomatik belgilangan jadval bo'yicha ishlayveradi.
+                        </div>
+                      </>
+                    )}
+
+                    {storeDetails?.manualStatus && storeDetails.manualStatus !== 'auto' && (
+                      <button
+                        onClick={() => handleSetManualStatus('auto')}
+                        style={{
+                          width: '100%',
+                          padding: '8px 12px',
+                          borderRadius: 10,
+                          fontWeight: 700,
+                          fontSize: 12,
+                          border: '1px solid #cbd5e1',
+                          cursor: 'pointer',
+                          background: '#f1f5f9',
+                          color: '#475569'
+                        }}
+                      >
+                        🔄 Ish vaqti jadvaliga qaytarish (Avto)
+                      </button>
+                    )}
+                  </div>
                 </div>
-
-                <div style={{ fontSize: 11, color: '#64748b', background: '#f8fafc', padding: '10px 12px', borderRadius: 10, border: '1px solid #e2e8f0', lineHeight: 1.5 }}>
-                  💡 <strong>Avto ish rejim:</strong> Oldinroq ochish tugmasi ochilish vaqtiga 1 soatdan kam qolganda, Oldinroq yopish tugmasi yopilish vaqtiga 1 soatdan kam qolganda aktiv bo'ladi. Agar tugmalar bosilmasa, do'kon avtomatik belgilangan jadval bo'yicha ishlayveradi.
-                </div>
-
-                {storeDetails?.manualStatus && storeDetails.manualStatus !== 'auto' && (
-                  <button
-                    onClick={() => handleSetManualStatus('auto')}
-                    style={{
-                      width: '100%',
-                      padding: '8px 12px',
-                      borderRadius: 10,
-                      fontWeight: 700,
-                      fontSize: 12,
-                      border: '1px solid #cbd5e1',
-                      cursor: 'pointer',
-                      background: '#f1f5f9',
-                      color: '#475569'
-                    }}
-                  >
-                    🔄 Ish vaqti jadvaliga qaytarish (Avto)
-                  </button>
-                )}
-              </div>
-            </div>
+              );
+            })()}
 
             {/* NOTICE NOTE AT BOTTOM OF PROFILE */}
             <div style={{ padding: '12px 16px', background: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: 12, color: '#dc2626', fontSize: 12, fontWeight: 700, textAlign: 'center', lineHeight: 1.4 }}>

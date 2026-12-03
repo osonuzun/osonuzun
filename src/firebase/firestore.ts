@@ -24,12 +24,52 @@ import {
   DocumentData
 } from 'firebase/firestore';
 import { db, auth } from './config';
-import { ensureAuth } from './auth';
-import { Product, CourierUser, Order, Store, CartItem, Message, Chat, Category, AdminSettings, SubAdmin, UserProfile, BannerItem, ServiceBoundaryConfig, LatLngPoint } from '../types';
+import { ensureAuth, onAuthChange } from './auth';
+import { Product, CourierUser, Order, Store, CartItem, Message, Chat, Category, AdminSettings, SubAdmin, UserProfile, BannerItem, ServiceBoundaryConfig, LatLngPoint, StoreSettlement, CourierSettlement } from '../types';
 import { generateCustomOrderId } from '../utils/orderUtils';
-import { formatUzPhone } from '../utils/validators';
+import { formatUzPhone, formatHoursString, is24HoursValue } from '../utils/validators';
 import { UZBEKISTAN_CITY_PRESETS } from '../utils/geoUtils';
 import { sendTelegramNewOrderAlert, deleteTelegramOrderAlert } from '../services/telegramBot';
+
+const migrated247StoreIds = new Set<string>();
+const pending247StoreIds = new Set<string>();
+let authFlushListenerAttached = false;
+
+const scheduleNormalizeStore247Hours = (storeId: string, rawHours?: string) => {
+  if (!rawHours || !is24HoursValue(rawHours) || rawHours.trim() === '24/7') return;
+  if (migrated247StoreIds.has(storeId)) return;
+
+  const persistNormalized = () => {
+    if (migrated247StoreIds.has(storeId)) return;
+    migrated247StoreIds.add(storeId);
+    pending247StoreIds.delete(storeId);
+    setDoc(doc(db, 'stores', storeId), { hours: '24/7', updatedAt: serverTimestamp() }, { merge: true }).catch(() => {
+      migrated247StoreIds.delete(storeId);
+    });
+  };
+
+  if (auth.currentUser) {
+    persistNormalized();
+    return;
+  }
+
+  pending247StoreIds.add(storeId);
+  if (!authFlushListenerAttached) {
+    authFlushListenerAttached = true;
+    onAuthChange((user) => {
+      if (!user || pending247StoreIds.size === 0) return;
+      Array.from(pending247StoreIds).forEach((id) => {
+        if (!migrated247StoreIds.has(id)) {
+          migrated247StoreIds.add(id);
+          pending247StoreIds.delete(id);
+          setDoc(doc(db, 'stores', id), { hours: '24/7', updatedAt: serverTimestamp() }, { merge: true }).catch(() => {
+            migrated247StoreIds.delete(id);
+          });
+        }
+      });
+    });
+  }
+};
 
 export type { UserProfile };
 
@@ -975,8 +1015,9 @@ export const subscribePendingPriceProducts = (callback: (products: Product[]) =>
 
 // ============ COURIER USERS ============
 export const addCourierUser = async (user: Omit<CourierUser, 'id' | 'createdAt'>) => {
+  const cleanData = cleanForInsert(user as Record<string, any>);
   const docRef = await addDoc(collection(db, 'courierUsers'), {
-    ...user,
+    ...cleanData,
     createdAt: serverTimestamp()
   });
   return docRef.id;
@@ -1208,6 +1249,14 @@ export const createOrder = async (order: Omit<Order, 'createdAt'> & { id?: strin
         await checkAndDeleteTelegramOrderPost(customId);
       } catch (e) {
         console.warn('Failed to save telegramMessageId to order:', e);
+      }
+    } else if (tgRes && tgRes.error) {
+      try {
+        await updateDoc(docRef, {
+          telegramError: String(tgRes.error).slice(0, 300),
+        });
+      } catch {
+        // ignore diagnostic write failure
       }
     }
   } catch (tgErr) {
@@ -1457,9 +1506,10 @@ export const updateOrderStatus = async (
   status: Order['status'],
   extra?: Partial<Order>
 ) => {
+  const cleanExtra = extra ? cleanForInsert(extra as Record<string, any>) : {};
   await updateDoc(doc(db, 'orders', orderId), {
     status,
-    ...extra
+    ...cleanExtra
   });
 
   // Check if both courier and store have accepted (or order closed), and delete telegram alert post
@@ -1522,6 +1572,7 @@ export const addStore = async (store: Omit<Store, 'id' | 'createdAt'>): Promise<
 
   const cleanData = cleanForInsert({
     ...store,
+    ...(store.hours !== undefined ? { hours: formatHoursString(store.hours) } : {}),
     sortOrder: targetOrder,
     createdAt: serverTimestamp()
   });
@@ -1534,9 +1585,15 @@ export const getStores = async (): Promise<Store[]> => {
     const snapshot = await getDocs(collection(db, 'stores'));
     const dbStores = snapshot.docs.map(d => {
       const data = d.data();
+      const rawHours = typeof data.hours === 'string' ? data.hours.trim() : undefined;
+      const normalizedHours = rawHours && is24HoursValue(rawHours) ? '24/7' : data.hours;
+      if (rawHours && normalizedHours === '24/7' && rawHours !== '24/7') {
+        scheduleNormalizeStore247Hours(d.id, rawHours);
+      }
       return {
         id: d.id,
         ...data,
+        hours: normalizedHours,
         sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 999,
         allowCash: data.allowCash !== undefined ? Boolean(data.allowCash) : true,
         allowCard: data.allowCard !== undefined ? Boolean(data.allowCard) : true,
@@ -1583,9 +1640,15 @@ export const subscribeStores = (callback: (stores: Store[]) => void) => {
   return onSnapshot(q, (snapshot) => {
     const dbStores = snapshot.docs.map(d => {
       const data = d.data();
+      const rawHours = typeof data.hours === 'string' ? data.hours.trim() : undefined;
+      const normalizedHours = rawHours && is24HoursValue(rawHours) ? '24/7' : data.hours;
+      if (rawHours && normalizedHours === '24/7' && rawHours !== '24/7') {
+        scheduleNormalizeStore247Hours(d.id, rawHours);
+      }
       return {
         id: d.id,
         ...data,
+        hours: normalizedHours,
         sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : 999,
         allowCash: data.allowCash !== undefined ? Boolean(data.allowCash) : true,
         allowCard: data.allowCard !== undefined ? Boolean(data.allowCard) : true,
@@ -1679,6 +1742,7 @@ export const updateStore = async (storeId: string, store: Partial<Store>) => {
     const { createdAt, id, ...rest } = store;
     const storeToUpdate: Record<string, any> = {
       ...rest,
+      ...(rest.hours !== undefined ? { hours: formatHoursString(rest.hours) } : {}),
       updatedAt: serverTimestamp()
     };
     if (createdAt) {
@@ -1927,6 +1991,15 @@ export const getAdminSettings = async (): Promise<AdminSettings> => {
         allowCash: data.allowCash !== undefined ? Boolean(data.allowCash) : true,
         allowCard: data.allowCard !== undefined ? Boolean(data.allowCard) : true,
         cashOrderLimit: data.cashOrderLimit !== undefined ? data.cashOrderLimit : '-',
+        standardMinOrderAmount: data.standardMinOrderAmount !== undefined && data.standardMinOrderAmount !== null && Number(data.standardMinOrderAmount) > 0
+          ? Number(data.standardMinOrderAmount)
+          : null,
+        standardMaxOrderAmount: data.standardMaxOrderAmount !== undefined && data.standardMaxOrderAmount !== null && Number(data.standardMaxOrderAmount) > 0
+          ? Number(data.standardMaxOrderAmount)
+          : null,
+        serviceFee: data.serviceFee !== undefined && data.serviceFee !== null && Number(data.serviceFee) > 0
+          ? Number(data.serviceFee)
+          : null,
         updatedAt: toSafeDate(data.updatedAt)
       } as AdminSettings;
     }
@@ -1945,7 +2018,10 @@ export const getAdminSettings = async (): Promise<AdminSettings> => {
     defaultCourierCommission: 0,
     allowCash: true,
     allowCard: true,
-    cashOrderLimit: '-'
+    cashOrderLimit: '-',
+    standardMinOrderAmount: null,
+    standardMaxOrderAmount: null,
+    serviceFee: null
   };
 };
 
@@ -1968,6 +2044,15 @@ export const subscribeAdminSettings = (callback: (settings: AdminSettings) => vo
         allowCash: data.allowCash !== undefined ? Boolean(data.allowCash) : true,
         allowCard: data.allowCard !== undefined ? Boolean(data.allowCard) : true,
         cashOrderLimit: data.cashOrderLimit !== undefined ? data.cashOrderLimit : '-',
+        standardMinOrderAmount: data.standardMinOrderAmount !== undefined && data.standardMinOrderAmount !== null && Number(data.standardMinOrderAmount) > 0
+          ? Number(data.standardMinOrderAmount)
+          : null,
+        standardMaxOrderAmount: data.standardMaxOrderAmount !== undefined && data.standardMaxOrderAmount !== null && Number(data.standardMaxOrderAmount) > 0
+          ? Number(data.standardMaxOrderAmount)
+          : null,
+        serviceFee: data.serviceFee !== undefined && data.serviceFee !== null && Number(data.serviceFee) > 0
+          ? Number(data.serviceFee)
+          : null,
         updatedAt: toSafeDate(data.updatedAt)
       } as AdminSettings);
     } else {
@@ -1983,7 +2068,10 @@ export const subscribeAdminSettings = (callback: (settings: AdminSettings) => vo
         defaultCourierCommission: 0,
         allowCash: true,
         allowCard: true,
-        cashOrderLimit: '-'
+        cashOrderLimit: '-',
+        standardMinOrderAmount: null,
+        standardMaxOrderAmount: null,
+        serviceFee: null
       });
     }
   }, (err) => {
@@ -2149,8 +2237,9 @@ export const getSubAdmins = async (): Promise<SubAdmin[]> => {
 };
 
 export const addSubAdmin = async (subAdminData: Omit<SubAdmin, 'id' | 'createdAt'>): Promise<string> => {
+  const cleanData = cleanForInsert(subAdminData as Record<string, any>);
   const docRef = await addDoc(collection(db, 'sub_admins'), {
-    ...subAdminData,
+    ...cleanData,
     createdAt: serverTimestamp()
   });
   return docRef.id;
@@ -2522,6 +2611,148 @@ export const incrementBannerViews = async (id: string): Promise<void> => {
     }
   }
 };
+
+// ============ KIRIM / CHIQIM (STORE DAILY SETTLEMENTS) ============
+const buildSettlementDocId = (storeId: string, dateKey: string): string => {
+  const safeStore = String(storeId || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeDate = String(dateKey || '').replace(/[^0-9-]/g, '');
+  return `kirim_chiqim_${safeStore}_${safeDate}`;
+};
+
+export const subscribeStoreSettlements = (
+  callback: (settlements: StoreSettlement[]) => void
+): (() => void) => {
+  const q = query(collection(db, 'settings'), where('recordType', '==', 'kirim_chiqim'));
+  return onSnapshot(q, (snapshot) => {
+    const list = snapshot.docs.map(d => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        settledAt: toSafeDate(data.settledAt),
+        updatedAt: toSafeDate(data.updatedAt),
+      } as StoreSettlement;
+    });
+    callback(list);
+  }, (err) => {
+    console.warn("Store settlements subscription warning:", err);
+    callback([]);
+  });
+};
+
+export const confirmStoreSettlement = async (
+  settlement: Omit<StoreSettlement, 'id' | 'recordType' | 'updatedAt' | 'settledAt'>
+): Promise<string> => {
+  await ensureAuth();
+  if (!auth.currentUser) {
+    throw new Error("Tasdiqlash uchun tizimga kirish talab qilinadi");
+  }
+  const docId = buildSettlementDocId(settlement.storeId, settlement.dateKey);
+  const docRef = doc(db, 'settings', docId);
+  const payload = cleanForInsert({
+    ...settlement,
+    recordType: 'kirim_chiqim',
+    status: 'settled',
+  });
+  await setDoc(docRef, {
+    ...payload,
+    settledAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }, { merge: true });
+  return docId;
+};
+
+export const reopenStoreSettlement = async (
+  storeId: string,
+  dateKey: string
+): Promise<void> => {
+  await ensureAuth();
+  if (!auth.currentUser) {
+    throw new Error("Qayta ochish uchun tizimga kirish talab qilinadi");
+  }
+  const docId = buildSettlementDocId(storeId, dateKey);
+  const docRef = doc(db, 'settings', docId);
+  await setDoc(docRef, {
+    recordType: 'kirim_chiqim',
+    storeId,
+    dateKey,
+    status: 'unsettled',
+    receivedAmount: 0,
+    updatedAt: serverTimestamp(),
+  }, { merge: true });
+};
+
+// ============ KIRIM / CHIQIM (COURIER DAILY SETTLEMENTS) ============
+const buildCourierSettlementDocId = (courierId: string, dateKey: string): string => {
+  const safeCourier = String(courierId || 'unknown').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeDate = String(dateKey || '').replace(/[^0-9-]/g, '');
+  return `kirim_chiqim_courier_${safeCourier}_${safeDate}`;
+};
+
+export const subscribeCourierSettlements = (
+  callback: (settlements: CourierSettlement[]) => void
+): (() => void) => {
+  const q = query(collection(db, 'settings'), where('recordType', '==', 'kirim_chiqim_courier'));
+  return onSnapshot(q, (snapshot) => {
+    const list = snapshot.docs.map(d => {
+      const data = d.data();
+      return {
+        id: d.id,
+        ...data,
+        settledAt: toSafeDate(data.settledAt),
+        updatedAt: toSafeDate(data.updatedAt),
+      } as CourierSettlement;
+    });
+    callback(list);
+  }, (err) => {
+    console.warn("Courier settlements subscription warning:", err);
+    callback([]);
+  });
+};
+
+export const confirmCourierSettlement = async (
+  settlement: Omit<CourierSettlement, 'id' | 'recordType' | 'updatedAt' | 'settledAt'>
+): Promise<string> => {
+  await ensureAuth();
+  if (!auth.currentUser) {
+    throw new Error("Tasdiqlash uchun tizimga kirish talab qilinadi");
+  }
+  const docId = buildCourierSettlementDocId(settlement.courierId, settlement.dateKey);
+  const docRef = doc(db, 'settings', docId);
+  const payload = cleanForInsert({
+    ...settlement,
+    recordType: 'kirim_chiqim_courier',
+    status: 'settled',
+  });
+  await setDoc(docRef, {
+    ...payload,
+    settledAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }, { merge: true });
+  return docId;
+};
+
+export const reopenCourierSettlement = async (
+  courierId: string,
+  dateKey: string
+): Promise<void> => {
+  await ensureAuth();
+  if (!auth.currentUser) {
+    throw new Error("Qayta ochish uchun tizimga kirish talab qilinadi");
+  }
+  const docId = buildCourierSettlementDocId(courierId, dateKey);
+  const docRef = doc(db, 'settings', docId);
+  await setDoc(docRef, {
+    recordType: 'kirim_chiqim_courier',
+    courierId,
+    dateKey,
+    status: 'unsettled',
+    paidAmount: 0,
+    updatedAt: serverTimestamp(),
+  }, { merge: true });
+};
+
+
 
 
 

@@ -4,11 +4,33 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously } from 'firebase/auth';
+import {
+  initializeFirestore,
+  collection,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  where,
+  updateDoc,
+  serverTimestamp,
+} from 'firebase/firestore';
 
 const PORT = Number(process.env.PORT) || 3000;
 const FIREBASE_PROJECT_ID = (process.env.FIREBASE_PROJECT_ID || 'osonuzun1').trim();
 const GOOGLE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+const FIREBASE_WEB_CONFIG = {
+  apiKey: process.env.FIREBASE_API_KEY || 'AIzaSyDXtqQiUlfl7FO5b8OYU7YBE5J4zAEKHeo',
+  authDomain: process.env.FIREBASE_AUTH_DOMAIN || 'osonuzun1.firebaseapp.com',
+  projectId: FIREBASE_PROJECT_ID,
+  storageBucket: process.env.FIREBASE_STORAGE_BUCKET || 'osonuzun1.firebasestorage.app',
+  messagingSenderId: process.env.FIREBASE_MESSAGING_SENDER_ID || '48275177804',
+  appId: process.env.FIREBASE_APP_ID || '1:48275177804:web:7711d411086daa74844fe9',
+};
 
 interface FirebaseTokenPayload {
   iss?: string;
@@ -26,6 +48,11 @@ interface AuthenticatedRequest extends Request {
 
 let cachedCerts: Record<string, string> = {};
 let certsExpiresAt = 0;
+
+// In-memory locks to prevent duplicate Telegram sends/deletes between HTTP routes and Firestore watcher
+const activeSendLocks = new Set<string>();
+const activeDeleteLocks = new Set<string>();
+const scheduledFallbackTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 async function getGooglePublicCerts(): Promise<Record<string, string>> {
   const now = Date.now();
@@ -152,6 +179,256 @@ function getTelegramConfig(): { botToken: string; chatId: string } {
   };
 }
 
+function buildOrderAlertMessage(params: {
+  orderId: string;
+  storeName?: string;
+  totalAmount: number;
+  paymentMethod: string;
+}): string {
+  const rawStoreName =
+    params.storeName && params.storeName.trim() && params.storeName.trim() !== "Noma'lum do'kon"
+      ? params.storeName.trim().slice(0, 120)
+      : "Do'kon";
+  const paymentMethod = params.paymentMethod === 'cash' ? 'cash' : 'card';
+  const paymentText = paymentMethod === 'cash' ? '💵 Naqd pul' : '💳 Karta orqali';
+  const formattedAmount = `${Math.round(params.totalAmount).toLocaleString('uz-UZ')} so'm`;
+  const last4 = params.orderId.length >= 4 ? params.orderId.slice(-4) : params.orderId;
+  const formattedOrderId = `#...${escapeHtml(last4)}`;
+  const safeStoreName = escapeHtml(rawStoreName);
+
+  return (
+    `📦 <b>Yangi buyurtma!</b>\n\n` +
+    `🆔 <b>Buyurtma ID:</b> ${formattedOrderId}\n` +
+    `🏪 <b>Do'kon:</b> ${safeStoreName}\n` +
+    `💰 <b>Jami summa:</b> ${formattedAmount}\n` +
+    `💳 <b>To'lov turi:</b> ${paymentText}`
+  );
+}
+
+async function sendTelegramMessageApi(
+  botToken: string,
+  chatId: string,
+  message: string
+): Promise<{ success: boolean; messageId?: number; chatId?: string; error?: string }> {
+  const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      chat_id: chatId,
+      text: message,
+      parse_mode: 'HTML',
+    }),
+  });
+
+  const data = (await tgRes.json().catch(() => null)) as {
+    ok?: boolean;
+    description?: string;
+    result?: { message_id?: number; chat?: { id?: number | string } };
+  } | null;
+
+  if (!tgRes.ok || !data?.ok) {
+    return { success: false, error: data?.description || `HTTP ${tgRes.status}` };
+  }
+
+  return {
+    success: true,
+    messageId: data.result?.message_id,
+    chatId: data.result?.chat?.id ? String(data.result.chat.id) : chatId,
+  };
+}
+
+async function deleteTelegramMessageApi(
+  botToken: string,
+  chatId: string,
+  messageId: number
+): Promise<{ success: boolean; alreadyDeleted?: boolean; error?: string }> {
+  const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/deleteMessage`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      chat_id: chatId,
+      message_id: messageId,
+    }),
+  });
+
+  const data = (await tgRes.json().catch(() => null)) as {
+    ok?: boolean;
+    description?: string;
+  } | null;
+
+  if (!tgRes.ok || !data?.ok) {
+    const desc = (data?.description || '').toLowerCase();
+    if (
+      desc.includes('message to delete not found') ||
+      desc.includes('message identifier is not specified') ||
+      desc.includes("message can't be deleted")
+    ) {
+      return { success: true, alreadyDeleted: true };
+    }
+    return { success: false, error: data?.description || `HTTP ${tgRes.status}` };
+  }
+
+  return { success: true };
+}
+
+function isOrderReadyForTelegramDeletion(data: Record<string, any>): boolean {
+  const status = String(data?.status || '');
+  const prep = String(data?.preparationStatus || '');
+  const hasCourier = Boolean(data?.courierId);
+
+  const isCourierAccepted =
+    hasCourier && (status === 'accepted' || status === 'picked_up' || status === 'delivered');
+  const isStoreAccepted = prep === 'preparing' || prep === 'ready';
+  const isOrderClosed = status === 'cancelled' || status === 'purged' || status === 'delivered';
+
+  return (isCourierAccepted && isStoreAccepted) || isOrderClosed;
+}
+
+function toTimestampMs(val: any): number | null {
+  if (!val) return null;
+  if (typeof val?.toMillis === 'function') {
+    const ms = val.toMillis();
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (typeof val?.seconds === 'number') {
+    return val.seconds * 1000;
+  }
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? null : val.getTime();
+  }
+  return null;
+}
+
+async function startFirestoreTelegramWatcher() {
+  const { botToken, chatId } = getTelegramConfig();
+  if (!botToken || !chatId) {
+    console.warn('Firestore Telegram watcher skipped: missing TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID');
+    return;
+  }
+
+  try {
+    const fbApp = initializeApp(FIREBASE_WEB_CONFIG, 'server-telegram-watcher');
+    const fbAuth = getAuth(fbApp);
+    await signInAnonymously(fbAuth);
+    const db = initializeFirestore(fbApp, { experimentalForceLongPolling: true });
+    const watcherBootMs = Date.now();
+
+    // 1. Watch all orders with an active (undeleted) Telegram post and delete when accepted/closed
+    const undeletedQuery = query(collection(db, 'orders'), where('telegramDeleted', '==', false));
+    onSnapshot(
+      undeletedQuery,
+      (snapshot) => {
+        for (const docSnap of snapshot.docs) {
+          const orderId = docSnap.id;
+          const data = docSnap.data() as Record<string, any>;
+          const messageId = Number(data?.telegramMessageId);
+          if (!Number.isInteger(messageId) || messageId <= 0) continue;
+          if (!isOrderReadyForTelegramDeletion(data)) continue;
+          if (activeDeleteLocks.has(orderId)) continue;
+
+          activeDeleteLocks.add(orderId);
+          (async () => {
+            try {
+              const targetChatId =
+                data?.telegramChatId && String(data.telegramChatId).trim() === chatId
+                  ? String(data.telegramChatId).trim()
+                  : chatId;
+              const result = await deleteTelegramMessageApi(botToken, targetChatId, messageId);
+              if (result.success) {
+                await updateDoc(doc(db, 'orders', orderId), {
+                  telegramDeleted: true,
+                  telegramDeletedAt: serverTimestamp(),
+                });
+              } else {
+                console.warn(`Watcher delete failed for order ${orderId}:`, result.error);
+              }
+            } catch (err) {
+              console.warn(`Watcher delete error for order ${orderId}:`, err);
+            } finally {
+              activeDeleteLocks.delete(orderId);
+            }
+          })();
+        }
+      },
+      (err) => {
+        console.warn('Telegram delete watcher warning:', err?.message || err);
+      }
+    );
+
+    // 2. Fallback watcher for brand-new orders whose client could not reach /api/telegram/send-order
+    const newOrdersQuery = query(
+      collection(db, 'orders'),
+      where('status', 'in', ['pending', 'awaiting_payment'])
+    );
+    onSnapshot(
+      newOrdersQuery,
+      (snapshot) => {
+        for (const change of snapshot.docChanges()) {
+          if (change.type !== 'added') continue;
+          const orderId = change.doc.id;
+          const data = change.doc.data() as Record<string, any>;
+
+          if (data?.telegramMessageId || data?.telegramDeleted) continue;
+
+          const createdMs = toTimestampMs(data?.createdAt);
+          // Only handle orders created around or after server startup (within last 3 minutes)
+          if (!createdMs || createdMs < watcherBootMs - 60_000 || Date.now() - createdMs > 180_000) {
+            continue;
+          }
+
+          if (scheduledFallbackTimers.has(orderId) || activeSendLocks.has(orderId)) continue;
+
+          const timer = setTimeout(async () => {
+            scheduledFallbackTimers.delete(orderId);
+            if (activeSendLocks.has(orderId)) return;
+            activeSendLocks.add(orderId);
+
+            try {
+              const freshSnap = await getDoc(doc(db, 'orders', orderId));
+              if (!freshSnap.exists()) return;
+              const freshData = freshSnap.data() as Record<string, any>;
+
+              if (freshData?.telegramMessageId || freshData?.telegramDeleted) return;
+              if (isOrderReadyForTelegramDeletion(freshData)) return;
+
+              const message = buildOrderAlertMessage({
+                orderId,
+                storeName: typeof freshData?.storeName === 'string' ? freshData.storeName : "Do'kon",
+                totalAmount: Number(freshData?.totalPrice ?? freshData?.totalAmount ?? 0),
+                paymentMethod: String(freshData?.paymentMethod || 'card'),
+              });
+
+              const sendRes = await sendTelegramMessageApi(botToken, chatId, message);
+              if (sendRes.success && sendRes.messageId) {
+                await updateDoc(doc(db, 'orders', orderId), {
+                  telegramMessageId: sendRes.messageId,
+                  telegramChatId: sendRes.chatId || chatId,
+                  telegramDeleted: false,
+                });
+              } else {
+                console.warn(`Watcher fallback send failed for order ${orderId}:`, sendRes.error);
+              }
+            } catch (err) {
+              console.warn(`Watcher fallback send error for order ${orderId}:`, err);
+            } finally {
+              activeSendLocks.delete(orderId);
+            }
+          }, 4500);
+
+          scheduledFallbackTimers.set(orderId, timer);
+        }
+      },
+      (err) => {
+        console.warn('Telegram new-order watcher warning:', err?.message || err);
+      }
+    );
+
+    console.log('Firestore Telegram watcher active');
+  } catch (err) {
+    console.warn('Failed to initialize Firestore Telegram watcher:', err);
+  }
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '64kb' }));
@@ -257,64 +534,49 @@ async function startServer() {
       return;
     }
 
-    const rawStoreName =
-      typeof body?.storeName === 'string' &&
-      body.storeName.trim() &&
-      body.storeName.trim() !== "Noma'lum do'kon"
-        ? body.storeName.trim().slice(0, 120)
-        : "Do'kon";
-
     const numericAmount = Number(body?.totalAmount ?? 0);
     if (!Number.isFinite(numericAmount) || numericAmount < 0) {
       res.status(400).json({ success: false, error: 'Invalid totalAmount' });
       return;
     }
 
-    const paymentMethod = body?.paymentMethod === 'cash' ? 'cash' : 'card';
-    const paymentText = paymentMethod === 'cash' ? '💵 Naqd pul' : '💳 Karta orqali';
-    const formattedAmount = `${Math.round(numericAmount).toLocaleString('uz-UZ')} so'm`;
-    const last4 = rawOrderId.length >= 4 ? rawOrderId.slice(-4) : rawOrderId;
-    const formattedOrderId = `#...${escapeHtml(last4)}`;
-    const safeStoreName = escapeHtml(rawStoreName);
+    if (activeSendLocks.has(rawOrderId)) {
+      res.json({ success: true });
+      return;
+    }
 
-    const message =
-      `📦 <b>Yangi buyurtma!</b>\n\n` +
-      `🆔 <b>Buyurtma ID:</b> ${formattedOrderId}\n` +
-      `🏪 <b>Do'kon:</b> ${safeStoreName}\n` +
-      `💰 <b>Jami summa:</b> ${formattedAmount}\n` +
-      `💳 <b>To'lov turi:</b> ${paymentText}`;
+    activeSendLocks.add(rawOrderId);
+    const pendingTimer = scheduledFallbackTimers.get(rawOrderId);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      scheduledFallbackTimers.delete(rawOrderId);
+    }
+
+    const message = buildOrderAlertMessage({
+      orderId: rawOrderId,
+      storeName: typeof body?.storeName === 'string' ? body.storeName : undefined,
+      totalAmount: numericAmount,
+      paymentMethod: body?.paymentMethod === 'cash' ? 'cash' : 'card',
+    });
 
     try {
-      const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: message,
-          parse_mode: 'HTML',
-        }),
-      });
-
-      const data = (await tgRes.json().catch(() => null)) as {
-        ok?: boolean;
-        description?: string;
-        result?: { message_id?: number; chat?: { id?: number | string } };
-      } | null;
-
-      if (!tgRes.ok || !data?.ok) {
-        console.warn('Telegram sendMessage failed:', tgRes.status, data?.description || 'unknown error');
-        res.status(502).json({ success: false, error: data?.description || 'Telegram sendMessage failed' });
+      const result = await sendTelegramMessageApi(botToken, chatId, message);
+      if (!result.success) {
+        console.warn('Telegram sendMessage failed:', result.error);
+        res.status(502).json({ success: false, error: result.error || 'Telegram sendMessage failed' });
         return;
       }
 
       res.json({
         success: true,
-        messageId: data.result?.message_id,
-        chatId: data.result?.chat?.id ? String(data.result.chat.id) : chatId,
+        messageId: result.messageId,
+        chatId: result.chatId,
       });
     } catch (err) {
       console.warn('Telegram sendMessage network error:', err instanceof Error ? err.message : 'unknown');
       res.status(502).json({ success: false });
+    } finally {
+      activeSendLocks.delete(rawOrderId);
     }
   });
 
@@ -348,32 +610,14 @@ async function startServer() {
     }
 
     try {
-      const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/deleteMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          message_id: parsedMessageId,
-        }),
-      });
-
-      const data = (await tgRes.json().catch(() => null)) as {
-        ok?: boolean;
-        description?: string;
-      } | null;
-
-      if (!tgRes.ok || !data?.ok) {
-        const desc = (data?.description || '').toLowerCase();
-        if (desc.includes('message to delete not found') || desc.includes('message identifier is not specified')) {
-          res.json({ success: true, alreadyDeleted: true });
-          return;
-        }
-        console.warn('Telegram deleteMessage failed:', tgRes.status, data?.description || 'unknown error');
-        res.status(502).json({ success: false, error: data?.description || 'Telegram deleteMessage failed' });
+      const result = await deleteTelegramMessageApi(botToken, chatId, parsedMessageId);
+      if (!result.success) {
+        console.warn('Telegram deleteMessage failed:', result.error);
+        res.status(502).json({ success: false, error: result.error || 'Telegram deleteMessage failed' });
         return;
       }
 
-      res.json({ success: true });
+      res.json({ success: true, ...(result.alreadyDeleted ? { alreadyDeleted: true } : {}) });
     } catch (err) {
       console.warn('Telegram deleteMessage network error:', err instanceof Error ? err.message : 'unknown');
       res.status(502).json({ success: false });
@@ -406,6 +650,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
+    startFirestoreTelegramWatcher();
   });
 }
 

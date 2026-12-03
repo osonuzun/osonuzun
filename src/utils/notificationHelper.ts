@@ -98,8 +98,8 @@ export const sendOrderSystemNotification = async ({
   const notificationTag = orderId ? `order-${orderId}` : `market-alert-${Date.now()}`;
   const notificationOptions = {
     body,
-    icon: '/pwa-icon.svg',
-    badge: '/pwa-icon.svg',
+    icon: '/pwa-192x192.png',
+    badge: '/pwa-192x192.png',
     tag: notificationTag,
     renotify: true,
     requireInteraction: true,

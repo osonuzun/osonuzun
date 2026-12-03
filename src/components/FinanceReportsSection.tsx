@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react';
 import {
   TrendingUp, Wallet, Store, Truck, Percent, Calendar,
   ArrowUpRight, ArrowDownRight, CircleDollarSign, CheckCircle2,
-  Clock, CreditCard, Banknote, Filter, RefreshCw, BarChart3, AlertCircle, Package
+  Clock, CreditCard, Banknote, Filter, RefreshCw, BarChart3, AlertCircle, Package, Star
 } from 'lucide-react';
 import { Order, Store as StoreType, CourierUser } from '../types';
 import { formatOrderId } from '../utils/orderUtils';
@@ -110,6 +110,7 @@ export const FinanceReportsSection: React.FC<FinanceReportsSectionProps> = ({
       courierName: string;
       courierPhone?: string;
       courierUsername?: string;
+      isPro?: boolean;
       orderCount: number;
       totalOrderSum: number;
       totalDeliveryEarned: number;
@@ -125,6 +126,7 @@ export const FinanceReportsSection: React.FC<FinanceReportsSectionProps> = ({
       storeLogin: string;
       courierName: string;
       courierUsername: string;
+      courierIsPro?: boolean;
       foodSum: number;
       deliveryFee: number;
       orderTotal: number;
@@ -166,16 +168,17 @@ export const FinanceReportsSection: React.FC<FinanceReportsSectionProps> = ({
 
     // Process delivered orders using their locked rates at creation time
     deliveredOrders.forEach(o => {
-      // 1. Immutable Delivery Fee
+      // 1. Immutable Delivery Fee & System Fee
       const dFee = o.deliveryFee !== undefined ? Number(o.deliveryFee) : defaultDeliveryFee;
+      const sFee = Number(o.systemFee) || 0;
       const orderTotal = Number(o.totalPrice) || 0;
       
-      // Calculate food sum (total - delivery)
+      // Calculate food sum (total - delivery - systemFee)
       let foodSum = 0;
       if (o.items && o.items.length > 0) {
         foodSum = o.items.reduce((sum, it) => sum + (Number(it.price) || 0) * (Number(it.quantity) || 1), 0);
       } else {
-        foodSum = Math.max(0, orderTotal - dFee);
+        foodSum = Math.max(0, orderTotal - dFee - sFee);
       }
 
       totalGMV += orderTotal;
@@ -257,13 +260,20 @@ export const FinanceReportsSection: React.FC<FinanceReportsSectionProps> = ({
 
       // Courier attribution
       const cId = o.courierId || o.courierUsername || 'unassigned_courier';
+      const matchedCourier = couriers.find(
+        c => (o.courierId && c.id === o.courierId) ||
+          (o.courierUsername && c.username === o.courierUsername) ||
+          (o.courierName && (c.name === o.courierName || c.username === o.courierName))
+      );
       const cName = o.courierName || o.courierUsername || 'Kuryer';
+      const cIsPro = Boolean(matchedCourier?.isPro);
       if (!courierMap[cId]) {
         courierMap[cId] = {
           courierId: cId,
           courierName: cName,
-          courierPhone: o.courierPhone,
-          courierUsername: o.courierUsername,
+          courierPhone: o.courierPhone || matchedCourier?.phone,
+          courierUsername: o.courierUsername || matchedCourier?.username,
+          isPro: cIsPro,
           orderCount: 0,
           totalOrderSum: 0,
           totalDeliveryEarned: 0,
@@ -299,7 +309,8 @@ export const FinanceReportsSection: React.FC<FinanceReportsSectionProps> = ({
         storeName: effectiveStoreName,
         storeLogin: effectiveStoreLogin,
         courierName: cName,
-        courierUsername: o.courierUsername || '',
+        courierUsername: o.courierUsername || matchedCourier?.username || '',
+        courierIsPro: cIsPro,
         foodSum,
         deliveryFee: dFee,
         orderTotal,
@@ -327,7 +338,7 @@ export const FinanceReportsSection: React.FC<FinanceReportsSectionProps> = ({
       courierStats: Object.values(courierMap).sort((a, b) => b.totalDeliveryEarned - a.totalDeliveryEarned),
       ordersBreakdown
     };
-  }, [deliveredOrders, stores, defaultCommission, defaultDeliveryFee, defaultCourierCommission]);
+  }, [deliveredOrders, stores, couriers, defaultCommission, defaultDeliveryFee, defaultCourierCommission]);
 
   const filteredStoreStats = useMemo(() => {
     if (!searchQuery.trim()) return financialSummary.storeStats;
@@ -791,8 +802,9 @@ export const FinanceReportsSection: React.FC<FinanceReportsSectionProps> = ({
                     <tr key={cr.courierId || idx}>
                       <td style={{ color: '#94a3b8', textAlign: 'center', width: 45 }}>{idx + 1}</td>
                       <td>
-                        <div style={{ fontWeight: 700, color: '#f8fafc' }}>
-                          {cr.courierName}
+                        <div style={{ fontWeight: 700, color: '#f8fafc', display: 'flex', alignItems: 'center', gap: 5 }}>
+                          {cr.isPro && <Star size={13} fill="#f59e0b" color="#f59e0b" style={{ flexShrink: 0 }} />}
+                          <span>{cr.courierName}</span>
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2, fontSize: 11 }}>
                           {cr.courierUsername && (
@@ -912,8 +924,9 @@ export const FinanceReportsSection: React.FC<FinanceReportsSectionProps> = ({
                         {item.storeNetSum.toLocaleString('ru-RU')} so'm
                       </td>
                       <td>
-                        <div style={{ color: '#cbd5e1', fontWeight: 600, fontSize: 13 }}>
-                          {item.courierName}
+                        <div style={{ color: '#cbd5e1', fontWeight: 600, fontSize: 13, display: 'flex', alignItems: 'center', gap: 5 }}>
+                          {item.courierIsPro && <Star size={12} fill="#f59e0b" color="#f59e0b" style={{ flexShrink: 0 }} />}
+                          <span>{item.courierName}</span>
                         </div>
                         <div style={{ fontSize: 11, color: '#38bdf8', fontFamily: 'monospace', marginTop: 2 }}>
                           {item.courierUsername ? `@${item.courierUsername}` : '—'} <span style={{ color: item.courierCommissionRate > 0 ? '#38bdf8' : '#94a3b8', fontWeight: 600 }}>({item.courierCommissionRate}%)</span>
