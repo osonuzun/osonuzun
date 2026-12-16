@@ -116,28 +116,19 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
     return rawKey.trim();
   };
 
-  // Process Excel/CSV File
-  const handleExcelChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  // Parse Excel/CSV ArrayBuffer into structured rows and match images against a given ZIP map
+  const parseExcelBuffer = (data: ArrayBuffer, imagesMap: Map<string, string>): ParsedImportRow[] => {
+    const workbook = XLSX.read(data, { type: 'array' });
+    const firstSheetName = workbook.SheetNames[0];
+    const worksheet = workbook.Sheets[firstSheetName];
+    const rawJson = XLSX.utils.sheet_to_json<Record<string, any>>(worksheet, { defval: '' });
 
-    setExcelFile(file);
-    setParsingExcel(true);
+    if (!rawJson || rawJson.length === 0) {
+      return [];
+    }
 
-    try {
-      const data = await file.arrayBuffer();
-      const workbook = XLSX.read(data, { type: 'array' });
-      const firstSheetName = workbook.SheetNames[0];
-      const worksheet = workbook.Sheets[firstSheetName];
-      const rawJson = XLSX.utils.sheet_to_json<Record<string, any>>(worksheet, { defval: '' });
-
-      if (!rawJson || rawJson.length === 0) {
-        toast.error('Excel fayli bo\'sh yoki ustunlar topilmadi!');
-        setParsingExcel(false);
-        return;
-      }
-
-      const rows: ParsedImportRow[] = rawJson.map((row) => {
+    return rawJson
+      .map((row) => {
         const normObj: Record<string, any> = {};
         Object.keys(row).forEach((colName) => {
           normObj[getNormalizedKey(colName)] = row[colName];
@@ -171,14 +162,14 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
           isAvailable = false;
         }
 
-        // Match with already extracted zip images if zip was loaded first
+        // Match with ZIP images if available
         let imageUrl: string | undefined = undefined;
         let matchedZipImageName: string | undefined = undefined;
 
-        if (imageFileName && extractedZipImages.size > 0) {
-          const matchKey = findImageKeyInZip(imageFileName, extractedZipImages);
+        if (imageFileName && imagesMap.size > 0) {
+          const matchKey = findImageKeyInZip(imageFileName, imagesMap);
           if (matchKey) {
-            imageUrl = extractedZipImages.get(matchKey);
+            imageUrl = imagesMap.get(matchKey);
             matchedZipImageName = matchKey;
           }
         }
@@ -194,7 +185,27 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
           imageUrl,
           matchedZipImageName
         };
-      }).filter(r => r.name || r.code);
+      })
+      .filter((r) => r.name || r.code);
+  };
+
+  // Process Excel/CSV File
+  const handleExcelChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setExcelFile(file);
+    setParsingExcel(true);
+
+    try {
+      const data = await file.arrayBuffer();
+      const rows = parseExcelBuffer(data, extractedZipImages);
+
+      if (rows.length === 0) {
+        toast.error('Excel fayli bo\'sh yoki ustunlar topilmadi!');
+        setParsingExcel(false);
+        return;
+      }
 
       setParsedRows(rows);
       toast.success(`Excel o'qildi: ${rows.length} ta mahsulot topildi! 📊`);
@@ -221,7 +232,7 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
     return undefined;
   };
 
-  // Process ZIP File
+  // Process ZIP File (supports both image-only ZIP and exported combined Excel+Images ZIP)
   const handleZipChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -232,39 +243,67 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
     try {
       const zip = await JSZip.loadAsync(file);
       const newImagesMap = new Map<string, string>();
+      let embeddedExcelEntry: { name: string; entry: JSZip.JSZipObject } | null = null;
 
       const filePromises: Promise<void>[] = [];
 
       zip.forEach((relativePath, zipEntry) => {
-        if (!zipEntry.dir) {
-          const lowerName = relativePath.toLowerCase();
-          if (
-            lowerName.endsWith('.jpg') ||
-            lowerName.endsWith('.jpeg') ||
-            lowerName.endsWith('.png') ||
-            lowerName.endsWith('.webp') ||
-            lowerName.endsWith('.gif') ||
-            lowerName.endsWith('.svg')
-          ) {
-            const promise = zipEntry.async('base64').then((base64) => {
-              let mime = 'image/jpeg';
-              if (lowerName.endsWith('.png')) mime = 'image/png';
-              if (lowerName.endsWith('.webp')) mime = 'image/webp';
-              if (lowerName.endsWith('.svg')) mime = 'image/svg+xml';
-              if (lowerName.endsWith('.gif')) mime = 'image/gif';
+        if (zipEntry.dir) return;
 
-              const dataUrl = `data:${mime};base64,${base64}`;
-              newImagesMap.set(relativePath, dataUrl);
-            });
-            filePromises.push(promise);
-          }
+        const baseName = relativePath.split('/').pop() || relativePath;
+        if (relativePath.startsWith('__MACOSX/') || baseName.startsWith('._') || baseName.startsWith('~$')) {
+          return;
+        }
+
+        const lowerName = relativePath.toLowerCase();
+        if (
+          lowerName.endsWith('.jpg') ||
+          lowerName.endsWith('.jpeg') ||
+          lowerName.endsWith('.png') ||
+          lowerName.endsWith('.webp') ||
+          lowerName.endsWith('.gif') ||
+          lowerName.endsWith('.svg')
+        ) {
+          const promise = zipEntry.async('base64').then((base64) => {
+            let mime = 'image/jpeg';
+            if (lowerName.endsWith('.png')) mime = 'image/png';
+            if (lowerName.endsWith('.webp')) mime = 'image/webp';
+            if (lowerName.endsWith('.svg')) mime = 'image/svg+xml';
+            if (lowerName.endsWith('.gif')) mime = 'image/gif';
+
+            const dataUrl = `data:${mime};base64,${base64}`;
+            newImagesMap.set(relativePath, dataUrl);
+          });
+          filePromises.push(promise);
+        } else if (
+          !embeddedExcelEntry &&
+          (lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls') || lowerName.endsWith('.csv'))
+        ) {
+          embeddedExcelEntry = { name: baseName, entry: zipEntry };
         }
       });
 
       await Promise.all(filePromises);
       setExtractedZipImages(newImagesMap);
 
-      // Re-match rows with extracted zip images
+      // If this ZIP is a full export bundle containing an Excel file and no separate Excel was uploaded yet, auto-load it!
+      if (embeddedExcelEntry && !excelFile) {
+        const excelBuffer = await (embeddedExcelEntry as { name: string; entry: JSZip.JSZipObject }).entry.async('arraybuffer');
+        const rows = parseExcelBuffer(excelBuffer, newImagesMap);
+        if (rows.length > 0) {
+          const excelName = (embeddedExcelEntry as { name: string; entry: JSZip.JSZipObject }).name;
+          setExcelFile(new File([excelBuffer], excelName));
+          setParsedRows(rows);
+          const matchedCount = rows.filter((r) => Boolean(r.imageUrl)).length;
+          toast.success(
+            `ZIP paketdan ${rows.length} ta mahsulot va ${matchedCount} ta rasm avtomatik o'qildi! 📦`,
+            { duration: 4500 }
+          );
+          return;
+        }
+      }
+
+      // Re-match already loaded rows with extracted zip images
       setParsedRows((prevRows) => {
         return prevRows.map((row) => {
           if (row.imageFileName) {
@@ -636,10 +675,10 @@ export const ExcelImportModal: React.FC<ExcelImportModalProps> = ({
             />
             <FolderArchive size={36} color={zipFile ? '#a855f7' : '#6366f1'} style={{ margin: '0 auto 8px' }} />
             <div style={{ fontWeight: 700, fontSize: 14, color: zipFile ? '#c084fc' : '#818cf8' }}>
-              {zipFile ? zipFile.name : "2. ZIP Rasmlar Papkasini Tanlang (.zip)"}
+              {zipFile ? zipFile.name : "2. ZIP Rasmlar yoki Tayyor Eksport Paketi (.zip)"}
             </div>
             <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>
-              {zipFile ? `${extractedZipImages.size} ta rasm topildi` : "Ichida kategoriya papkalari yoki rasmlar bo'lishi mumkin"}
+              {zipFile ? `${extractedZipImages.size} ta rasm topildi` : "Rasmlar ZIP yoki ichida Excel + rasmlar bo'lgan eksport ZIP faylini yuklang"}
             </div>
           </div>
 

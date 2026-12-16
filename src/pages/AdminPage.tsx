@@ -9,9 +9,9 @@ import {
   Settings, Key, Phone, UserCheck, Lock, ShieldCheck, CheckCircle2, EyeOff, AlertCircle,
   UserPlus, ToggleLeft, ToggleRight, ShieldAlert, User, FileSpreadsheet, Truck, Send, Loader2, Database, Archive,
   Clock, Calendar, CalendarDays, Copy, CreditCard, Compass, Map as MapIcon,
-  Wallet, Percent, BadgePercent, TrendingUp, BarChart3, CircleDollarSign, Receipt, Coins, Calculator, Check, FileDown, Star, ArrowLeftRight
+  Wallet, Percent, BadgePercent, TrendingUp, BarChart3, CircleDollarSign, Receipt, Coins, Calculator, Check, FileDown, Star, ArrowLeftRight, FolderArchive
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import { exportProductsPackage, ProductExportMode } from '../utils/productExport';
 import ExcelImportModal from '../components/ExcelImportModal';
 import DatabaseMigrationCard from '../components/DatabaseMigrationCard';
 import { SystemPurgeCard } from '../components/SystemPurgeCard';
@@ -3382,6 +3382,8 @@ const AdminPage: React.FC = () => {
   /* ---- Export Products ---- */
   const [showExportModal, setShowExportModal] = useState<boolean>(false);
   const [exportTargetStoreId, setExportTargetStoreId] = useState<string>('all');
+  const [exportMode, setExportMode] = useState<ProductExportMode>('zip_bundle');
+  const [exportProgressText, setExportProgressText] = useState<string>('');
   const [isExporting, setIsExporting] = useState<boolean>(false);
 
   /* ---- Pending Price Edits ---- */
@@ -4425,68 +4427,52 @@ const AdminPage: React.FC = () => {
 
   const handleExportProductsToExcel = async () => {
     setIsExporting(true);
+    setExportProgressText('Mahsulotlar yuklanmoqda...');
     try {
       let prodsToExport: Product[] = [];
-      let filename = 'mahsulotlar.xlsx';
 
       if (exportTargetStoreId === 'all') {
-        const allProds = await getProducts();
-        prodsToExport = allProds;
-        filename = 'barcha_dokonlar_mahsulotlar.xlsx';
+        prodsToExport = await getProducts();
       } else {
-        const targetStore = stores.find(s => s.id === exportTargetStoreId);
-        const storeProds = await getProductsByStore(exportTargetStoreId);
-        prodsToExport = storeProds;
-        const cleanStoreName = (targetStore?.name || 'dokon').replace(/[^a-zA-Z0-9_\u0400-\u04FF]/g, '_');
-        filename = `${cleanStoreName}_mahsulotlar.xlsx`;
+        prodsToExport = await getProductsByStore(exportTargetStoreId);
       }
 
       if (prodsToExport.length === 0) {
         toast.error("Tanlangan do'konda eksport qilish uchun mahsulotlar topilmadi!");
-        setIsExporting(false);
         return;
       }
 
-      const excelRows = prodsToExport.map((p, idx) => {
-        const storeObj = stores.find(s => s.id === p.storeId);
-        return {
-          '№': idx + 1,
-          'Do\'kon': storeObj ? storeObj.name : (p.storeId || '—'),
-          'Kategoriya': p.categoryName || (p.type && p.type !== 'ovqat' && p.type !== 'ichimlik' && p.type !== 'desert' ? p.type : 'Umumiy'),
-          'ID': p.productCode || (p.id ? p.id.slice(-5) : String(idx + 1).padStart(5, '0')),
-          'Nomi': p.name || 'Noma\'lum',
-          'Rasm fayl nomi': p.imageFileName || p.imageUrl || '',
-          'Narxi': typeof p.price === 'number' ? p.price : (Number(p.price) || 0),
-          'Izoh': p.comment || p.description || '',
-          'Mavjud': p.isAvailable !== false ? 1 : 0
-        };
+      const result = await exportProductsPackage({
+        products: prodsToExport,
+        stores,
+        targetStoreId: exportTargetStoreId,
+        mode: exportMode,
+        onProgress: (text) => setExportProgressText(text),
       });
 
-      const worksheet = XLSX.utils.json_to_sheet(excelRows);
+      if (exportMode === 'excel_only') {
+        toast.success(`${result.totalProducts} ta mahsulot Excel (.xlsx) fayliga eksport qilindi! 📊`);
+      } else if (exportMode === 'zip_bundle') {
+        const failedNote = result.failedImages > 0 ? ` (${result.failedImages} ta rasm yuklab bo'lmadi)` : '';
+        toast.success(
+          `${result.totalProducts} ta mahsulot va ${result.exportedImages} ta rasm bitta ZIP paketga eksport qilindi! 📦${failedNote}`,
+          { duration: 5000 }
+        );
+      } else {
+        const failedNote = result.failedImages > 0 ? ` (${result.failedImages} ta rasm yuklab bo'lmadi)` : '';
+        toast.success(
+          `${result.totalProducts} ta mahsulot (Excel) va ${result.exportedImages} ta rasm (ZIP) yuklab olindi! 📦${failedNote}`,
+          { duration: 5000 }
+        );
+      }
 
-      worksheet['!cols'] = [
-        { wch: 5 },
-        { wch: 22 },
-        { wch: 20 },
-        { wch: 10 },
-        { wch: 32 },
-        { wch: 25 },
-        { wch: 14 },
-        { wch: 35 },
-        { wch: 10 }
-      ];
-
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, worksheet, 'Mahsulotlar');
-
-      XLSX.writeFile(workbook, filename);
-      toast.success(`${prodsToExport.length} ta mahsulot Excel fayliga muvaffaqiyatli eksport qilindi! 📊`);
       setShowExportModal(false);
     } catch (err) {
-      console.error('Error exporting products to Excel:', err);
-      toast.error('Excel faylini yaratishda xatolik yuz berdi!');
+      console.error('Error exporting products:', err);
+      toast.error('Eksport faylini yaratishda xatolik yuz berdi!');
     } finally {
       setIsExporting(false);
+      setExportProgressText('');
     }
   };
 
@@ -6653,9 +6639,9 @@ const AdminPage: React.FC = () => {
                       fontWeight: 700,
                       cursor: 'pointer'
                     }}
-                    title="Mahsulotlarni Excel faylga yuklab olish"
+                    title="Mahsulotlarni Excel va rasmlar (ZIP) bilan yuklab olish"
                   >
-                    <FileDown size={16}/> Eksport
+                    <FileDown size={16}/> Excel / ZIP Eksport
                   </button>
                   <button id="add-product-btn" className="btn btn-primary" onClick={() => setShowAddProduct(v => !v)}>
                     <Plus size={16}/> {showAddProduct ? 'Bekor qilish' : 'Mahsulot qo\'shish'}
@@ -7697,16 +7683,16 @@ const AdminPage: React.FC = () => {
                     </div>
                     <div>
                       <h3 style={{ fontSize: 18, fontWeight: 800, margin: 0, color: '#f8fafc' }}>
-                        Mahsulotlarni Excelga Eksport qilish
+                        Mahsulotlarni Eksport qilish (Excel + Rasmlar)
                       </h3>
                       <p style={{ margin: '2px 0 0', fontSize: 13, color: '#94a3b8' }}>
-                        Istalgan do'kon mahsulotlarini .xlsx faylida yuklab oling
+                        Excel jadvali va mahsulot rasmlarini qayta yuklashga tayyor holda yuklab oling
                       </p>
                     </div>
                   </div>
 
                   {/* Store Selection */}
-                  <div style={{ background: '#1e293b', borderRadius: 12, padding: 16, marginBottom: 18, border: '1px solid #334155' }}>
+                  <div style={{ background: '#1e293b', borderRadius: 12, padding: 16, marginBottom: 14, border: '1px solid #334155' }}>
                     <label style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#e2e8f0', marginBottom: 8 }}>
                       Qaysi do'kon mahsulotlarini yuklab olmoqchisiz?
                     </label>
@@ -7741,34 +7727,139 @@ const AdminPage: React.FC = () => {
 
                     {(() => {
                       const targetStore = stores.find(s => s.id === exportTargetStoreId);
-                      const storeProdsCount = exportTargetStoreId === 'all'
-                        ? products.length
-                        : products.filter(p => p.storeId === exportTargetStoreId || (targetStore?.kodi && String(p.storeId) === String(targetStore.kodi))).length;
+                      const filteredProds = exportTargetStoreId === 'all'
+                        ? products
+                        : products.filter(p => p.storeId === exportTargetStoreId || (targetStore?.kodi && String(p.storeId) === String(targetStore.kodi)));
+                      const storeProdsCount = filteredProds.length;
+                      const withImagesCount = filteredProds.filter(p => Boolean(p.imageUrl && p.imageUrl.trim())).length;
                       return (
-                        <div style={{ marginTop: 12, padding: '10px 12px', background: 'rgba(15, 23, 42, 0.7)', borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 13 }}>
-                          <span style={{ color: '#94a3b8' }}>Kutilayotgan mahsulotlar:</span>
+                        <div style={{ marginTop: 12, padding: '10px 12px', background: 'rgba(15, 23, 42, 0.7)', borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 13, gap: 8, flexWrap: 'wrap' }}>
+                          <span style={{ color: '#94a3b8' }}>Kutilayotgan ma'lumotlar:</span>
                           <span style={{ fontWeight: 800, color: '#34d399' }}>
-                            {storeProdsCount > 0 ? `${storeProdsCount} ta mahsulot` : "Mahsulotlar yuklanadi"}
+                            {storeProdsCount > 0
+                              ? `${storeProdsCount} ta mahsulot · ${withImagesCount} ta rasm`
+                              : "Mahsulotlar bazadan yuklanadi"}
                           </span>
                         </div>
                       );
                     })()}
                   </div>
 
-                  {/* Info / Description */}
+                  {/* Export Format Selection */}
+                  <div style={{ background: '#1e293b', borderRadius: 12, padding: 14, marginBottom: 14, border: '1px solid #334155' }}>
+                    <label style={{ display: 'block', fontSize: 13, fontWeight: 700, color: '#e2e8f0', marginBottom: 10 }}>
+                      Yuklab olish formati:
+                    </label>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <button
+                        type="button"
+                        disabled={isExporting}
+                        onClick={() => setExportMode('zip_bundle')}
+                        style={{
+                          textAlign: 'left',
+                          padding: '10px 12px',
+                          borderRadius: 10,
+                          background: exportMode === 'zip_bundle' ? 'rgba(16, 185, 129, 0.16)' : '#0f172a',
+                          border: `1.5px solid ${exportMode === 'zip_bundle' ? '#10b981' : '#334155'}`,
+                          color: '#f8fafc',
+                          cursor: isExporting ? 'not-allowed' : 'pointer',
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          gap: 10
+                        }}
+                      >
+                        <FolderArchive size={18} color={exportMode === 'zip_bundle' ? '#34d399' : '#94a3b8'} style={{ marginTop: 2, flexShrink: 0 }} />
+                        <div>
+                          <div style={{ fontSize: 13, fontWeight: 800, color: exportMode === 'zip_bundle' ? '#34d399' : '#e2e8f0' }}>
+                            Excel + Rasmlar (Bitta ZIP arxiv) — Tavsiya etiladi
+                          </div>
+                          <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2, lineHeight: 1.4 }}>
+                            Ichida <strong style={{ color: '#cbd5e1' }}>.xlsx jadval</strong> va <strong style={{ color: '#cbd5e1' }}>rasmlar/</strong> papkasi bo'ladi. Qayta yuklashda 1 ta ZIP faylni tanlash kifoya.
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isExporting}
+                        onClick={() => setExportMode('separate')}
+                        style={{
+                          textAlign: 'left',
+                          padding: '10px 12px',
+                          borderRadius: 10,
+                          background: exportMode === 'separate' ? 'rgba(168, 85, 247, 0.16)' : '#0f172a',
+                          border: `1.5px solid ${exportMode === 'separate' ? '#a855f7' : '#334155'}`,
+                          color: '#f8fafc',
+                          cursor: isExporting ? 'not-allowed' : 'pointer',
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          gap: 10
+                        }}
+                      >
+                        <ImageIcon size={18} color={exportMode === 'separate' ? '#c084fc' : '#94a3b8'} style={{ marginTop: 2, flexShrink: 0 }} />
+                        <div>
+                          <div style={{ fontSize: 13, fontWeight: 800, color: exportMode === 'separate' ? '#c084fc' : '#e2e8f0' }}>
+                            Alohida: Excel (.xlsx) + Rasmlar (.zip)
+                          </div>
+                          <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2, lineHeight: 1.4 }}>
+                            2 ta alohida fayl yuklab olinadi: jadval (.xlsx) va rasmlar arxivi (.zip).
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isExporting}
+                        onClick={() => setExportMode('excel_only')}
+                        style={{
+                          textAlign: 'left',
+                          padding: '10px 12px',
+                          borderRadius: 10,
+                          background: exportMode === 'excel_only' ? 'rgba(14, 165, 233, 0.16)' : '#0f172a',
+                          border: `1.5px solid ${exportMode === 'excel_only' ? '#0ea5e9' : '#334155'}`,
+                          color: '#f8fafc',
+                          cursor: isExporting ? 'not-allowed' : 'pointer',
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          gap: 10
+                        }}
+                      >
+                        <FileSpreadsheet size={18} color={exportMode === 'excel_only' ? '#38bdf8' : '#94a3b8'} style={{ marginTop: 2, flexShrink: 0 }} />
+                        <div>
+                          <div style={{ fontSize: 13, fontWeight: 800, color: exportMode === 'excel_only' ? '#38bdf8' : '#e2e8f0' }}>
+                            Faqat Excel (.xlsx)
+                          </div>
+                          <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2, lineHeight: 1.4 }}>
+                            Faqat matnli mahsulotlar jadvali (rasmlar yuklanmaydi).
+                          </div>
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Info / Progress */}
                   <div
                     style={{
-                      background: 'rgba(14, 165, 233, 0.08)',
-                      border: '1px solid rgba(14, 165, 233, 0.25)',
+                      background: isExporting ? 'rgba(16, 185, 129, 0.12)' : 'rgba(14, 165, 233, 0.08)',
+                      border: `1px solid ${isExporting ? 'rgba(16, 185, 129, 0.35)' : 'rgba(14, 165, 233, 0.25)'}`,
                       borderRadius: 10,
-                      padding: '12px 14px',
-                      marginBottom: 20,
+                      padding: '10px 14px',
+                      marginBottom: 18,
                       fontSize: 12,
-                      color: '#94a3b8',
+                      color: isExporting ? '#34d399' : '#94a3b8',
                       lineHeight: 1.5
                     }}
                   >
-                    📊 <strong>Ma'lumot:</strong> Yuklab olingan Excel (.xlsx) faylida mahsulot nomi, narxi, ID kodi, kategoriyasi, holati va tavsifi to'liq joylashadi.
+                    {isExporting ? (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700 }}>
+                        <Loader2 size={15} className="animate-spin" />
+                        <span>{exportProgressText || 'Eksport tayyorlanmoqda...'}</span>
+                      </div>
+                    ) : (
+                      <>
+                        💡 <strong>Qayta yuklash uchun tayyor:</strong> Har bir mahsulot rasmi Excel jadvalidagi <em>"Rasm fayl nomi"</em> ustuni bilan 100% mos nomda saqlanadi. Keyin <strong>Excel / ZIP Import</strong> orqali osongina qayta yuklashingiz mumkin.
+                      </>
+                    )}
                   </div>
 
                   {/* Buttons */}
@@ -7786,7 +7877,7 @@ const AdminPage: React.FC = () => {
                         borderRadius: 10,
                         fontSize: 14,
                         border: 'none',
-                        cursor: 'pointer'
+                        cursor: isExporting ? 'not-allowed' : 'pointer'
                       }}
                     >
                       Bekor qilish
@@ -7816,11 +7907,16 @@ const AdminPage: React.FC = () => {
                     >
                       {isExporting ? (
                         <>
-                          <Loader2 size={16} className="animate-spin" /> Yuklanmoqda...
+                          <Loader2 size={16} className="animate-spin" /> Tayyorlanmoqda...
                         </>
                       ) : (
                         <>
-                          <FileDown size={16} /> Excel Yuklab Olish
+                          <FileDown size={16} />{' '}
+                          {exportMode === 'zip_bundle'
+                            ? 'ZIP Paketni Yuklab Olish'
+                            : exportMode === 'separate'
+                              ? 'Excel + ZIP Yuklab Olish'
+                              : 'Excel Yuklab Olish'}
                         </>
                       )}
                     </button>
