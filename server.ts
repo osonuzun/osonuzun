@@ -163,6 +163,256 @@ async function requireFirebaseAuth(
   }
 }
 
+const PRIMARY_ADMIN_EMAILS = new Set([
+  'osonuzun@gmail.com',
+  'osonuzun@ou.uz',
+]);
+
+function isSubAdminAuthEmail(email: string): boolean {
+  return /^subadmin_[a-z0-9._-]+@(ou\.uz|online-market\.uz)$/i.test(email.trim());
+}
+
+function isProtectedAdminEmail(email: string): boolean {
+  return PRIMARY_ADMIN_EMAILS.has(email.trim().toLowerCase());
+}
+
+function requireAdminAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  const callerEmail = String(req.firebaseUser?.email || '').trim().toLowerCase();
+  if (!callerEmail || (!PRIMARY_ADMIN_EMAILS.has(callerEmail) && !isSubAdminAuthEmail(callerEmail))) {
+    res.status(403).json({ success: false, error: 'Admin permission required' });
+    return;
+  }
+  next();
+}
+
+let cachedServiceAccessToken: { token: string; expiresAt: number } | null = null;
+
+function encodeBase64UrlJson(obj: Record<string, unknown>): string {
+  return Buffer.from(JSON.stringify(obj), 'utf8')
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
+async function getFirebaseServiceAccountAccessToken(): Promise<string | null> {
+  const raw = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '').trim();
+  if (!raw) return null;
+
+  const now = Date.now();
+  if (cachedServiceAccessToken && now < cachedServiceAccessToken.expiresAt - 60_000) {
+    return cachedServiceAccessToken.token;
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as { client_email?: string; private_key?: string };
+    if (!parsed?.client_email || !parsed?.private_key) return null;
+
+    const iat = Math.floor(now / 1000);
+    const exp = iat + 3600;
+    const header = encodeBase64UrlJson({ alg: 'RS256', typ: 'JWT' });
+    const claimSet = encodeBase64UrlJson({
+      iss: parsed.client_email,
+      scope: 'https://www.googleapis.com/auth/identitytoolkit https://www.googleapis.com/auth/datastore',
+      aud: 'https://oauth2.googleapis.com/token',
+      iat,
+      exp,
+    });
+
+    const signer = crypto.createSign('RSA-SHA256');
+    signer.update(`${header}.${claimSet}`);
+    signer.end();
+    const signature = signer
+      .sign(parsed.private_key)
+      .toString('base64')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/g, '');
+
+    const assertion = `${header}.${claimSet}.${signature}`;
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion,
+      }),
+    });
+
+    if (!tokenRes.ok) return null;
+    const tokenData = (await tokenRes.json().catch(() => null)) as {
+      access_token?: string;
+      expires_in?: number;
+    } | null;
+    if (!tokenData?.access_token) return null;
+
+    cachedServiceAccessToken = {
+      token: tokenData.access_token,
+      expiresAt: now + Math.max(300, Number(tokenData.expires_in || 3600)) * 1000,
+    };
+    return cachedServiceAccessToken.token;
+  } catch {
+    return null;
+  }
+}
+
+interface DeleteAccountPayload {
+  uid?: string;
+  emails?: string[];
+  passwords?: string[];
+}
+
+async function deleteFirebaseAuthAccountRecord(
+  payload: DeleteAccountPayload
+): Promise<{ deletedCount: number; usedAdminSdk: boolean }> {
+  const uid = typeof payload.uid === 'string' ? payload.uid.trim().slice(0, 128) : '';
+  const emails = Array.from(
+    new Set(
+      (Array.isArray(payload.emails) ? payload.emails : [])
+        .filter((e): e is string => typeof e === 'string')
+        .map((e) => e.trim().toLowerCase())
+        .filter((e) => e.length >= 5 && e.length <= 120 && e.includes('@') && !isProtectedAdminEmail(e))
+    )
+  ).slice(0, 10);
+
+  const passwords = Array.from(
+    new Set(
+      (Array.isArray(payload.passwords) ? payload.passwords : [])
+        .filter((p): p is string => typeof p === 'string')
+        .map((p) => p.trim())
+        .filter((p) => p.length >= 6 && p.length <= 128)
+    )
+  ).slice(0, 5);
+
+  let deletedCount = 0;
+  let usedAdminSdk = false;
+
+  // 1. Admin Identity Toolkit API (if FIREBASE_SERVICE_ACCOUNT_JSON is configured on server)
+  const adminToken = await getFirebaseServiceAccountAccessToken();
+  if (adminToken) {
+    usedAdminSdk = true;
+    const projectBase = `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}`;
+    const targetUids = new Set<string>();
+
+    if (uid) {
+      // Verify uid does not belong to a protected admin before adding
+      try {
+        const lookupRes = await fetch(`${projectBase}/accounts:lookup`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ localId: [uid] }),
+        });
+        const lookupData = (await lookupRes.json().catch(() => null)) as {
+          users?: Array<{ localId?: string; email?: string }>;
+        } | null;
+        for (const u of lookupData?.users || []) {
+          if (u.localId && (!u.email || !isProtectedAdminEmail(u.email))) {
+            targetUids.add(u.localId);
+          }
+        }
+      } catch {
+        // continue
+      }
+    }
+
+    if (emails.length > 0) {
+      try {
+        const lookupRes = await fetch(`${projectBase}/accounts:lookup`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ email: emails }),
+        });
+        const lookupData = (await lookupRes.json().catch(() => null)) as {
+          users?: Array<{ localId?: string; email?: string }>;
+        } | null;
+        for (const u of lookupData?.users || []) {
+          if (u.localId && (!u.email || !isProtectedAdminEmail(u.email))) {
+            targetUids.add(u.localId);
+          }
+        }
+      } catch {
+        // continue
+      }
+    }
+
+    for (const localId of targetUids) {
+      try {
+        const delRes = await fetch(`${projectBase}/accounts:delete`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${adminToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ localId }),
+        });
+        if (delRes.ok) {
+          deletedCount++;
+        }
+      } catch {
+        // continue
+      }
+    }
+
+    if (deletedCount > 0) {
+      return { deletedCount, usedAdminSdk };
+    }
+  }
+
+  // 2. Zero-config Identity Toolkit REST sign-in + immediate self-delete on server (does not disturb browser Admin session)
+  if (emails.length > 0 && passwords.length > 0) {
+    const apiKey = encodeURIComponent(FIREBASE_WEB_CONFIG.apiKey);
+    for (const email of emails) {
+      for (const password of passwords) {
+        try {
+          const signInRes = await fetch(
+            `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${apiKey}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ email, password, returnSecureToken: true }),
+            }
+          );
+          if (!signInRes.ok) continue;
+
+          const signInData = (await signInRes.json().catch(() => null)) as {
+            idToken?: string;
+            email?: string;
+          } | null;
+
+          if (signInData?.idToken && (!signInData.email || !isProtectedAdminEmail(signInData.email))) {
+            const delRes = await fetch(
+              `https://identitytoolkit.googleapis.com/v1/accounts:delete?key=${apiKey}`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ idToken: signInData.idToken }),
+              }
+            );
+            if (delRes.ok) {
+              deletedCount++;
+            }
+            break; // Done with this email
+          }
+        } catch {
+          // continue trying next candidate
+        }
+      }
+    }
+  }
+
+  return { deletedCount, usedAdminSdk };
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -623,6 +873,47 @@ async function startServer() {
       res.status(502).json({ success: false });
     }
   });
+
+  app.post(
+    '/api/admin/delete-account',
+    requireFirebaseAuth,
+    requireAdminAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = (req.body || {}) as DeleteAccountPayload;
+        const result = await deleteFirebaseAuthAccountRecord(body);
+        res.json({ success: true, ...result });
+      } catch (err) {
+        console.warn('Admin delete-account error:', err instanceof Error ? err.message : 'unknown');
+        res.status(500).json({ success: false, error: 'Failed to delete auth account' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/delete-accounts-batch',
+    requireFirebaseAuth,
+    requireAdminAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = (req.body || {}) as { accounts?: DeleteAccountPayload[] };
+        const accounts = Array.isArray(body.accounts) ? body.accounts.slice(0, 100) : [];
+        let totalDeleted = 0;
+        let usedAdminSdk = false;
+
+        for (const acc of accounts) {
+          const r = await deleteFirebaseAuthAccountRecord(acc || {});
+          totalDeleted += r.deletedCount;
+          if (r.usedAdminSdk) usedAdminSdk = true;
+        }
+
+        res.json({ success: true, deletedCount: totalDeleted, usedAdminSdk });
+      } catch (err) {
+        console.warn('Admin delete-accounts-batch error:', err instanceof Error ? err.message : 'unknown');
+        res.status(500).json({ success: false, error: 'Failed to delete auth accounts batch' });
+      }
+    }
+  );
 
   app.use('/api', (_req: Request, res: Response) => {
     res.status(404).json({ error: 'API route not found' });

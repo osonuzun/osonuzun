@@ -13,7 +13,7 @@ import { SelectedStoreHeader } from '../components/SelectedStoreHeader';
 import { UzunshopLogo } from '../components/UzunshopLogo';
 import { Product, ProductType, Order, Message, Chat, Store, Category, UserProfile } from '../types';
 import { formatOrderId, getOrderStatusCategory } from '../utils/orderUtils';
-import { formatUzPhone } from '../utils/validators';
+import { formatUzPhone, buildCustomerEmail } from '../utils/validators';
 import toast from 'react-hot-toast';
 
 const statusInfo: Record<string, { label: string; color: string; bg: string; icon: React.ReactNode }> = {
@@ -452,6 +452,9 @@ const UserPage: React.FC = () => {
         lastName: lName,
         phone: pPhone,
         cleanPhone: cPhone,
+        email: myProfile && cPhone === myProfile.cleanPhone && myProfile.email?.endsWith('@ou.uz')
+          ? myProfile.email
+          : buildCustomerEmail(cPhone),
         password: pass,
         hasPendingEdits: true,
         updatedAt: new Date().toISOString()
@@ -550,12 +553,14 @@ const UserPage: React.FC = () => {
   }
 
   return (
-    <div className="userpage" style={{ paddingBottom: 84, minHeight: '100vh', position: 'relative' }}>
+    <div className="userpage" style={{ paddingBottom: 'calc(84px + env(safe-area-inset-bottom, 0px))', minHeight: '100dvh', position: 'relative' }}>
       {/* Header */}
       <header style={{
         background: 'rgba(255, 255, 255, 0.95)', backdropFilter: 'blur(20px)',
+        WebkitBackdropFilter: 'blur(20px)',
         borderBottom: '1px solid var(--border-subtle)',
         position: 'sticky', top: 0, zIndex: 100,
+        paddingTop: 'env(safe-area-inset-top, 0px)',
       }}>
         <div className="container" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 70 }}>
           {/* Logo */}
@@ -1051,20 +1056,22 @@ const UserPage: React.FC = () => {
       <div style={{
         position: 'fixed',
         bottom: 0,
-        left: '50%',
-        transform: 'translateX(-50%)',
+        left: 0,
+        right: 0,
+        margin: '0 auto',
         width: '100%',
         maxWidth: 480,
-        background: 'var(--bg-card)',
+        background: 'rgba(255, 255, 255, 0.96)',
         backdropFilter: 'blur(16px)',
         WebkitBackdropFilter: 'blur(16px)',
         borderTop: '1px solid var(--border-subtle)',
         boxShadow: '0 -4px 20px rgba(0, 0, 0, 0.08)',
-        zIndex: 1000,
+        zIndex: 1100,
         display: 'grid',
         gridTemplateColumns: '1fr 1fr 1fr 1fr',
         padding: '6px 6px calc(8px + env(safe-area-inset-bottom, 0px)) 6px',
-        gap: 4
+        gap: 4,
+        boxSizing: 'border-box'
       }}>
         {/* 1. Asosiy */}
         <button

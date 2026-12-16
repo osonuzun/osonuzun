@@ -27,9 +27,21 @@ import { db, auth } from './config';
 import { ensureAuth, onAuthChange } from './auth';
 import { Product, CourierUser, Order, Store, CartItem, Message, Chat, Category, AdminSettings, SubAdmin, UserProfile, BannerItem, ServiceBoundaryConfig, LatLngPoint, StoreSettlement, CourierSettlement } from '../types';
 import { generateCustomOrderId } from '../utils/orderUtils';
-import { formatUzPhone, formatHoursString, is24HoursValue } from '../utils/validators';
+import {
+  formatUzPhone,
+  formatHoursString,
+  is24HoursValue,
+  OU_EMAIL_DOMAIN,
+  LEGACY_EMAIL_DOMAIN,
+  normalizeUzPhone12,
+  buildCustomerEmail,
+  buildRoleAccountEmail,
+  buildCustomerAuthCandidateEmails,
+  sanitizeEmailLocalPart,
+} from '../utils/validators';
 import { UZBEKISTAN_CITY_PRESETS } from '../utils/geoUtils';
 import { sendTelegramNewOrderAlert, deleteTelegramOrderAlert } from '../services/telegramBot';
+import { deleteAccountFromAuthServer } from '../services/accountAdminApi';
 
 const migrated247StoreIds = new Set<string>();
 const pending247StoreIds = new Set<string>();
@@ -195,24 +207,44 @@ const setLocalCustomerProfiles = (profiles: UserProfile[]) => {
 // ============ INITIAL ADMIN USERS & ROLES ============
 export const INITIAL_ADMIN_EMAILS = [
   'osonuzun@gmail.com',
-  'admin@gmail.com',
-  'azizbekf19@gmail.com',
+  'osonuzun@ou.uz',
 ];
 
 export const INITIAL_ADMIN_USERNAMES = [
-  'osonuzun',
-  'admin',
   'min1',
-  'min2',
   'osonuzun@gmail.com',
-  'admin@gmail.com',
-  'azizbekf19@gmail.com',
+  'osonuzun@ou.uz',
 ];
 
 export const isInitialAdmin = (emailOrUsername?: string | null): boolean => {
   if (!emailOrUsername) return false;
   const normalized = emailOrUsername.trim().toLowerCase();
   return INITIAL_ADMIN_USERNAMES.includes(normalized) || INITIAL_ADMIN_EMAILS.includes(normalized);
+};
+
+export const isCustomerUserDoc = (data: Record<string, any> | null | undefined): boolean => {
+  if (!data) return false;
+  const email = String(data.email || '').trim().toLowerCase();
+  const role = String(data.role || '').trim().toLowerCase();
+
+  // Exclude admin, sub-admin, courier, and store records — phone uniqueness applies strictly among customers only
+  if (role && role !== 'user') return false;
+  if (
+    isInitialAdmin(email) ||
+    email === 'admin@admin.com' ||
+    email.startsWith('subadmin_') ||
+    email.startsWith('courier_') ||
+    email.startsWith('store_')
+  ) {
+    return false;
+  }
+
+  // Must have customer identifying fields
+  if (!data.firstName && !data.lastName && !data.phone && !data.cleanPhone) {
+    return false;
+  }
+
+  return true;
 };
 
 // Ensure admin user document exists in Firestore `users` collection with role: "admin"
@@ -277,10 +309,14 @@ export const ensureUserDocOnAuth = async (
   user: { uid: string; email: string | null; displayName?: string | null },
   extraData?: Partial<UserProfile>
 ): Promise<UserProfile> => {
-  const email = user.email || `${user.uid}@online-market.uz`;
-  const cleanPhone = extraData?.cleanPhone || '';
-
-  const isAdmin = isInitialAdmin(email) || extraData?.role === 'admin';
+  const cleanPhone = normalizeUzPhone12(extraData?.cleanPhone || extraData?.phone || '');
+  const rawEmail = (extraData?.email || user.email || '').trim().toLowerCase();
+  const isAdmin = isInitialAdmin(rawEmail) || extraData?.role === 'admin';
+  const email = isAdmin
+    ? (rawEmail || 'osonuzun@gmail.com')
+    : (rawEmail.endsWith(`@${OU_EMAIL_DOMAIN}`)
+      ? rawEmail
+      : (cleanPhone ? buildCustomerEmail(cleanPhone) : `${sanitizeEmailLocalPart(user.uid)}@${OU_EMAIL_DOMAIN}`));
   const role = isAdmin ? 'admin' : (extraData?.role || 'user');
 
   try {
@@ -341,11 +377,21 @@ export const ensureUserDocOnAuth = async (
 export const saveUserProfile = async (profile: UserProfile) => {
   try {
     const isAdmin = isInitialAdmin(profile.email) || profile.role === 'admin';
+    const std12 = normalizeUzPhone12(profile.cleanPhone || profile.phone || '');
+    const rawEmail = (profile.email || '').trim().toLowerCase();
+    const uniformEmail = isAdmin
+      ? (rawEmail || 'osonuzun@gmail.com')
+      : (rawEmail.endsWith(`@${OU_EMAIL_DOMAIN}`)
+        ? rawEmail
+        : (std12 ? buildCustomerEmail(std12) : `${sanitizeEmailLocalPart(profile.uid)}@${OU_EMAIL_DOMAIN}`));
+
     const fullProfile: UserProfile = {
       isBlocked: false,
       forgotPasswordRequested: false,
       role: isAdmin ? 'admin' : (profile.role || 'user'),
       ...profile,
+      cleanPhone: std12 || profile.cleanPhone,
+      email: uniformEmail,
       createdAt: new Date().toISOString()
     };
 
@@ -403,18 +449,21 @@ export const isPhoneRegistered = async (phone: string, excludeUid?: string): Pro
     console.error("Error checking phone in user profiles:", err);
   }
 
-  // 2. Direct Firestore query fallback
+  // 2. Direct Firestore query fallback (strictly customers only — ignores admin, sub-admin, courier, and store records)
   try {
+    const isMatchingCustomerDoc = (d: QueryDocumentSnapshot<DocumentData>) => {
+      if (excludeUid && d.id === excludeUid) return false;
+      return isCustomerUserDoc(d.data());
+    };
+
     const q1 = query(collection(db, 'users'), where('cleanPhone', '==', cleanPhone));
     const snap1 = await getDocs(q1);
-    const snap1Filtered = snap1.docs.filter(d => !excludeUid || d.id !== excludeUid);
-    if (snap1Filtered.length > 0) return true;
+    if (snap1.docs.some(isMatchingCustomerDoc)) return true;
 
     if (standard12 !== cleanPhone) {
       const q2 = query(collection(db, 'users'), where('cleanPhone', '==', standard12));
       const snap2 = await getDocs(q2);
-      const snap2Filtered = snap2.docs.filter(d => !excludeUid || d.id !== excludeUid);
-      if (snap2Filtered.length > 0) return true;
+      if (snap2.docs.some(isMatchingCustomerDoc)) return true;
     }
   } catch (err) {
     console.error("Error direct querying phone registration:", err);
@@ -501,7 +550,10 @@ export const syncAndCleanupUserProfiles = async (): Promise<UserSyncReport> => {
           const newUid = localU.uid || `user_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
           const standard12 = localClean.length === 9 ? '998' + localClean : localClean;
           const formatted = formatUzPhone(localU.phone || standard12);
-          const email = localU.email && localU.email.includes('@') ? localU.email : `${standard12}@online-market.uz`;
+          const localEmail = (localU.email || '').trim().toLowerCase();
+          const email = localEmail.endsWith(`@${OU_EMAIL_DOMAIN}`)
+            ? localEmail
+            : buildCustomerEmail(standard12);
           
           const newProfile: UserProfile = {
             uid: newUid,
@@ -539,25 +591,14 @@ export const syncAndCleanupUserProfiles = async (): Promise<UserSyncReport> => {
 };
 
 export const normalizeUserProfileDoc = (docId: string, data: any): UserProfile | null => {
-  if (!data) return null;
+  if (!isCustomerUserDoc(data)) return null;
   const rawClean = (data.cleanPhone || data.phone || '').replace(/\D/g, '');
   const standard12 = rawClean.length === 9 ? '998' + rawClean : rawClean;
   const formatted = formatUzPhone(data.phone || standard12);
   let email = (data.email || '').trim().toLowerCase();
-  if (!email.includes('@admin.com') && !email.includes('@gmail.com') && standard12.length === 12) {
-    email = `${standard12}@online-market.uz`;
-  }
-
-  const userRole = data.role || (isInitialAdmin(email) ? 'admin' : 'user');
-  
-  // Do not include admin accounts in the customer profiles list
-  if (userRole === 'admin' || isInitialAdmin(email) || email === 'admin@admin.com') {
-    return null;
-  }
-
-  // Skip ghost / empty records with no identity
-  if (!data.firstName && !data.lastName && !data.phone && !data.cleanPhone) {
-    return null;
+  const isCustomOuEmail = email.endsWith(`@${OU_EMAIL_DOMAIN}`);
+  if (!isCustomOuEmail && !email.includes('@admin.com') && !email.includes('@gmail.com') && standard12.length === 12) {
+    email = buildCustomerEmail(standard12);
   }
 
   return {
@@ -619,22 +660,118 @@ export const getUserProfiles = async (): Promise<UserProfile[]> => {
   }
 };
 
-export const deleteUserProfile = async (uid: string, cleanPhone: string, _email?: string): Promise<void> => {
-  try {
-    if (uid) {
-      await deleteDoc(doc(db, 'users', uid));
-    }
-  } catch (err) {
-    console.error("Error deleting user profile from Firestore:", err);
+export const deleteUserProfile = async (
+  uid: string,
+  cleanPhone: string,
+  email?: string,
+  password?: string
+): Promise<void> => {
+  const std12 = normalizeUzPhone12(cleanPhone || '');
+  const last9 = std12.length >= 9 ? std12.slice(-9) : '';
+  const candidateEmails = new Set<string>(buildCustomerAuthCandidateEmails(std12, email));
+  const candidatePasswords = new Set<string>();
+  if (password && password.trim().length >= 6) {
+    candidatePasswords.add(password.trim());
   }
 
-  // Delete from local storage & release phone number
-  const localUsers = getLocalCustomerProfiles().filter(u => u.uid !== uid && u.cleanPhone !== cleanPhone);
+  const docIdsToDelete = new Set<string>();
+  if (uid) docIdsToDelete.add(uid);
+
+  // 1. Read primary profile doc & any duplicate non-admin docs sharing this phone before deleting
+  try {
+    if (uid) {
+      const snap = await getDoc(doc(db, 'users', uid));
+      if (snap.exists()) {
+        const d = snap.data();
+        for (const em of buildCustomerAuthCandidateEmails(d.cleanPhone || d.phone || std12, d.email)) {
+          candidateEmails.add(em);
+        }
+        if (typeof d.password === 'string' && d.password.trim().length >= 6) {
+          candidatePasswords.add(d.password.trim());
+        }
+        if (typeof d.oldPassword === 'string' && d.oldPassword.trim().length >= 6) {
+          candidatePasswords.add(d.oldPassword.trim());
+        }
+      }
+    }
+
+    if (std12) {
+      const allUsersSnap = await getDocs(collection(db, 'users'));
+      allUsersSnap.forEach((docSnap) => {
+        const d = docSnap.data();
+        const docEmail = String(d?.email || '').trim().toLowerCase();
+        if (d?.role === 'admin' || isInitialAdmin(docEmail) || docEmail === 'admin@admin.com') {
+          return;
+        }
+        const docClean = normalizeUzPhone12(d?.cleanPhone || d?.phone || '');
+        const isPhoneMatch =
+          docClean === std12 ||
+          (last9.length === 9 && docClean.length >= 9 && docClean.slice(-9) === last9);
+        if (isPhoneMatch) {
+          docIdsToDelete.add(docSnap.id);
+          for (const em of buildCustomerAuthCandidateEmails(docClean, d?.email)) {
+            candidateEmails.add(em);
+          }
+          if (typeof d?.password === 'string' && d.password.trim().length >= 6) {
+            candidatePasswords.add(d.password.trim());
+          }
+          if (typeof d?.oldPassword === 'string' && d.oldPassword.trim().length >= 6) {
+            candidatePasswords.add(d.oldPassword.trim());
+          }
+        }
+      });
+    }
+  } catch (err) {
+    console.warn("Pre-delete customer lookup warning:", err);
+  }
+
+  // 2. Permanently delete Firebase Auth account(s) via authenticated server endpoint
+  await deleteAccountFromAuthServer({
+    uid,
+    emails: Array.from(candidateEmails),
+    passwords: Array.from(candidatePasswords),
+  });
+
+  // 3. Delete Firestore user profile doc(s) — propagate permission errors rather than silently hiding them
+  for (const targetUid of docIdsToDelete) {
+    await deleteDoc(doc(db, 'users', targetUid));
+  }
+
+  // 4. Delete customer support chats, messages, and saved cart docs so no orphan traces remain
+  try {
+    const chatIds = new Set<string>(Array.from(docIdsToDelete));
+    for (const targetUid of docIdsToDelete) {
+      const userChatsSnap = await getDocs(query(collection(db, 'chats'), where('userId', '==', targetUid)));
+      userChatsSnap.forEach((c) => chatIds.add(c.id));
+    }
+    for (const chatId of chatIds) {
+      const msgsSnap = await getDocs(collection(db, `chats/${chatId}/messages`));
+      await Promise.all(msgsSnap.docs.map((m) => deleteDoc(m.ref).catch(() => {})));
+      await deleteDoc(doc(db, 'chats', chatId)).catch(() => {});
+    }
+    for (const targetUid of docIdsToDelete) {
+      await deleteDoc(doc(db, 'carts', targetUid)).catch(() => {});
+    }
+  } catch (cleanupErr) {
+    console.warn("Related customer data cleanup warning:", cleanupErr);
+  }
+
+  // 5. Delete from local storage & release phone number
+  const localUsers = getLocalCustomerProfiles().filter((u) => {
+    if (docIdsToDelete.has(u.uid)) return false;
+    const uClean = normalizeUzPhone12(u.cleanPhone || u.phone || '');
+    if (std12 && uClean === std12) return false;
+    if (last9.length === 9 && uClean.length >= 9 && uClean.slice(-9) === last9) return false;
+    return true;
+  });
   setLocalCustomerProfiles(localUsers);
 
   // Clear registered phones
   const storedPhones: string[] = JSON.parse(localStorage.getItem('registeredPhones') || '[]');
-  const updatedPhones = storedPhones.filter(p => p !== cleanPhone);
+  const updatedPhones = storedPhones.filter((p) => {
+    const pClean = normalizeUzPhone12(p);
+    return p !== cleanPhone && pClean !== std12 && (!last9 || pClean.slice(-9) !== last9);
+  });
   localStorage.setItem('registeredPhones', JSON.stringify(updatedPhones));
 
   // Clean stale keys
@@ -1015,7 +1152,13 @@ export const subscribePendingPriceProducts = (callback: (products: Product[]) =>
 
 // ============ COURIER USERS ============
 export const addCourierUser = async (user: Omit<CourierUser, 'id' | 'createdAt'>) => {
-  const cleanData = cleanForInsert(user as Record<string, any>);
+  const email = user.email && user.email.endsWith(`@${OU_EMAIL_DOMAIN}`)
+    ? user.email.trim().toLowerCase()
+    : buildRoleAccountEmail('courier', user.username || user.phone || 'courier');
+  const cleanData = cleanForInsert({
+    ...user,
+    email,
+  } as Record<string, any>);
   const docRef = await addDoc(collection(db, 'courierUsers'), {
     ...cleanData,
     createdAt: serverTimestamp()
@@ -1034,11 +1177,58 @@ export const getCourierUsers = async (): Promise<CourierUser[]> => {
 };
 
 export const deleteCourierUser = async (userId: string) => {
+  let courierData: Record<string, any> | null = null;
+  try {
+    const snap = await getDoc(doc(db, 'courierUsers', userId));
+    if (snap.exists()) {
+      courierData = snap.data();
+    }
+  } catch {
+    // ignore read fallback
+  }
+
+  if (courierData) {
+    const uname = sanitizeEmailLocalPart(courierData.username || '');
+    const candidateEmails = Array.from(
+      new Set(
+        [
+          courierData.email,
+          uname ? buildRoleAccountEmail('courier', uname) : null,
+          uname ? `${uname}@${OU_EMAIL_DOMAIN}` : null,
+          uname ? `${uname}@${LEGACY_EMAIL_DOMAIN}` : null,
+        ].filter((v): v is string => Boolean(v && v.includes('@')))
+      )
+    );
+    const candidatePasswords = [courierData.password].filter(
+      (p): p is string => typeof p === 'string' && p.trim().length >= 6
+    );
+    await deleteAccountFromAuthServer({
+      emails: candidateEmails,
+      passwords: candidatePasswords,
+    });
+  }
+
   await deleteDoc(doc(db, 'courierUsers', userId));
+
+  try {
+    const rawSession = localStorage.getItem('courierSession');
+    if (rawSession) {
+      const parsed = JSON.parse(rawSession);
+      if (parsed?.id === userId) {
+        localStorage.removeItem('courierSession');
+      }
+    }
+  } catch {
+    // ignore
+  }
 };
 
 export const updateCourierUser = async (userId: string, data: Partial<CourierUser>) => {
-  const cleanData = cleanForUpdate(data as Record<string, any>);
+  const payload: Partial<CourierUser> = { ...data };
+  if (payload.username && (!payload.email || !payload.email.endsWith(`@${OU_EMAIL_DOMAIN}`))) {
+    payload.email = buildRoleAccountEmail('courier', payload.username);
+  }
+  const cleanData = cleanForUpdate(payload as Record<string, any>);
   await updateDoc(doc(db, 'courierUsers', userId), cleanData);
 };
 
@@ -1570,8 +1760,13 @@ export const addStore = async (store: Omit<Store, 'id' | 'createdAt'>): Promise<
   // Shift any existing stores with sortOrder >= targetOrder
   await reorderStoresOnInsertOrUpdate(targetOrder);
 
+  const storeEmail = store.email && store.email.endsWith(`@${OU_EMAIL_DOMAIN}`)
+    ? store.email.trim().toLowerCase()
+    : (store.login ? buildRoleAccountEmail('store', store.login) : buildRoleAccountEmail('store', store.name));
+
   const cleanData = cleanForInsert({
     ...store,
+    email: storeEmail,
     ...(store.hours !== undefined ? { hours: formatHoursString(store.hours) } : {}),
     sortOrder: targetOrder,
     createdAt: serverTimestamp()
@@ -1690,12 +1885,53 @@ export const subscribeStores = (callback: (stores: Store[]) => void) => {
 };
 
 export const deleteStore = async (storeId: string) => {
-  // 1. Delete store document
+  let storeData: Record<string, any> | null = null;
+  try {
+    const snap = await getDoc(doc(db, 'stores', storeId));
+    if (snap.exists()) {
+      storeData = snap.data();
+    }
+  } catch {
+    // ignore
+  }
+
+  // 1. Clean up any associated Firebase Auth account for this store
+  if (storeData) {
+    const cleanLogin = sanitizeEmailLocalPart(storeData.login || '');
+    const candidateEmails = Array.from(
+      new Set(
+        [
+          storeData.email,
+          cleanLogin ? buildRoleAccountEmail('store', cleanLogin) : null,
+          cleanLogin ? `${cleanLogin}@${OU_EMAIL_DOMAIN}` : null,
+          cleanLogin ? `${cleanLogin}@${LEGACY_EMAIL_DOMAIN}` : null,
+        ].filter((v): v is string => Boolean(v && v.includes('@')))
+      )
+    );
+    const candidatePasswords = [storeData.password].filter(
+      (p): p is string => typeof p === 'string' && p.trim().length >= 6
+    );
+    await deleteAccountFromAuthServer({
+      emails: candidateEmails,
+      passwords: candidatePasswords,
+    });
+  }
+
+  // 2. Delete store document
   await deleteDoc(doc(db, 'stores', storeId));
 
-  // 2. Delete all products associated with this store in Firestore
+  // 3. Delete all products associated with this store in Firestore (matching both storeId and store kodi)
   try {
-    const productsQuery = query(collection(db, 'products'), where('storeId', '==', storeId));
+    const storeIdKeys: (string | number)[] = [storeId];
+    if (storeData?.kodi !== undefined && storeData?.kodi !== null && String(storeData.kodi).trim() !== '') {
+      const strKodi = String(storeData.kodi).trim();
+      if (!storeIdKeys.includes(strKodi)) storeIdKeys.push(strKodi);
+      const numKodi = Number(storeData.kodi);
+      if (!isNaN(numKodi) && !storeIdKeys.includes(numKodi)) storeIdKeys.push(numKodi);
+    }
+    const productsQuery = storeIdKeys.length === 1
+      ? query(collection(db, 'products'), where('storeId', '==', storeIdKeys[0]))
+      : query(collection(db, 'products'), where('storeId', 'in', storeIdKeys));
     const productsSnap = await getDocs(productsQuery);
     const productDeletes = productsSnap.docs.map(d => deleteDoc(doc(db, 'products', d.id)));
     await Promise.all(productDeletes);
@@ -1703,7 +1939,7 @@ export const deleteStore = async (storeId: string) => {
     console.error("Error deleting store products:", err);
   }
 
-  // 3. Delete all categories associated with this store in Firestore
+  // 4. Delete all categories associated with this store in Firestore
   try {
     const categoriesQuery = query(collection(db, 'categories'), where('storeId', '==', storeId));
     const categoriesSnap = await getDocs(categoriesQuery);
@@ -1713,12 +1949,19 @@ export const deleteStore = async (storeId: string) => {
     console.error("Error deleting store categories:", err);
   }
 
-  // 4. Save storeId to deletedStores array in localStorage for mock data filtering
+  // 5. Save storeId to deletedStores array & clear active storeSession if matching
   try {
     const deletedStores: string[] = JSON.parse(localStorage.getItem('deletedStoreIds') || '[]');
     if (!deletedStores.includes(storeId)) {
       deletedStores.push(storeId);
       localStorage.setItem('deletedStoreIds', JSON.stringify(deletedStores));
+    }
+    const rawSession = localStorage.getItem('storeSession');
+    if (rawSession) {
+      const parsed = JSON.parse(rawSession);
+      if (parsed?.id === storeId) {
+        localStorage.removeItem('storeSession');
+      }
     }
   } catch (err) {
     console.error("Error updating deletedStoreIds:", err);
@@ -1740,8 +1983,14 @@ export const updateStore = async (storeId: string, store: Partial<Store>) => {
     }
 
     const { createdAt, id, ...rest } = store;
+    const computedEmail =
+      rest.email && rest.email.endsWith(`@${OU_EMAIL_DOMAIN}`)
+        ? rest.email.trim().toLowerCase()
+        : (rest.login ? buildRoleAccountEmail('store', rest.login) : undefined);
+
     const storeToUpdate: Record<string, any> = {
       ...rest,
+      ...(computedEmail ? { email: computedEmail } : {}),
       ...(rest.hours !== undefined ? { hours: formatHoursString(rest.hours) } : {}),
       updatedAt: serverTimestamp()
     };
@@ -2237,7 +2486,13 @@ export const getSubAdmins = async (): Promise<SubAdmin[]> => {
 };
 
 export const addSubAdmin = async (subAdminData: Omit<SubAdmin, 'id' | 'createdAt'>): Promise<string> => {
-  const cleanData = cleanForInsert(subAdminData as Record<string, any>);
+  const email = subAdminData.email && subAdminData.email.endsWith(`@${OU_EMAIL_DOMAIN}`)
+    ? subAdminData.email.trim().toLowerCase()
+    : buildRoleAccountEmail('subadmin', subAdminData.username || subAdminData.name || 'subadmin');
+  const cleanData = cleanForInsert({
+    ...subAdminData,
+    email,
+  } as Record<string, any>);
   const docRef = await addDoc(collection(db, 'sub_admins'), {
     ...cleanData,
     createdAt: serverTimestamp()
@@ -2246,12 +2501,64 @@ export const addSubAdmin = async (subAdminData: Omit<SubAdmin, 'id' | 'createdAt
 };
 
 export const updateSubAdmin = async (id: string, updateData: Partial<SubAdmin>): Promise<void> => {
+  const payload: Partial<SubAdmin> = { ...updateData };
+  if (payload.username && (!payload.email || !payload.email.endsWith(`@${OU_EMAIL_DOMAIN}`))) {
+    payload.email = buildRoleAccountEmail('subadmin', payload.username);
+  }
   const docRef = doc(db, 'sub_admins', id);
-  await updateDoc(docRef, updateData);
+  await updateDoc(docRef, cleanForUpdate(payload as Record<string, any>));
 };
 
 export const deleteSubAdmin = async (id: string): Promise<void> => {
+  let subData: Record<string, any> | null = null;
+  try {
+    const snap = await getDoc(doc(db, 'sub_admins', id));
+    if (snap.exists()) {
+      subData = snap.data();
+    }
+  } catch {
+    // ignore
+  }
+
+  if (subData) {
+    const uname = sanitizeEmailLocalPart(subData.username || '');
+    const candidateEmails = Array.from(
+      new Set(
+        [
+          subData.email,
+          uname ? buildRoleAccountEmail('subadmin', uname) : null,
+          uname ? `subadmin_${uname}@${LEGACY_EMAIL_DOMAIN}` : null,
+          uname ? `${uname}@${OU_EMAIL_DOMAIN}` : null,
+        ].filter((v): v is string => Boolean(v && v.includes('@')))
+      )
+    );
+    const candidatePasswords = Array.from(
+      new Set(
+        [subData.password, 'subadmin123'].filter(
+          (p): p is string => typeof p === 'string' && p.trim().length >= 6
+        )
+      )
+    );
+    await deleteAccountFromAuthServer({
+      emails: candidateEmails,
+      passwords: candidatePasswords,
+    });
+  }
+
   await deleteDoc(doc(db, 'sub_admins', id));
+  await deleteDoc(doc(db, 'subAdmins', id)).catch(() => {});
+
+  try {
+    const rawSession = localStorage.getItem('subAdminSession');
+    if (rawSession) {
+      const parsed = JSON.parse(rawSession);
+      if (parsed?.id === id) {
+        localStorage.removeItem('subAdminSession');
+      }
+    }
+  } catch {
+    // ignore
+  }
 };
 
 export const authenticateSubAdmin = async (username: string, password: string): Promise<SubAdmin | null> => {

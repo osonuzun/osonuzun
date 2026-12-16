@@ -4,7 +4,13 @@ import { Mail, Lock, LogIn, X, Eye, EyeOff, Phone, KeyRound, AlertTriangle } fro
 import { UzunshopLogo } from './UzunshopLogo';
 import { loginUser, registerUser, updateUserEmail, updateUserPassword } from '../firebase/auth';
 import { authenticateCourier, getAdminSettings, authenticateSubAdmin, authenticateStore, getUserProfiles, requestPasswordResetByPhone, updateUserProfile, ensureUserDocOnAuth, isInitialAdmin, isUserDeleted } from '../firebase/firestore';
-import { formatUzPhone } from '../utils/validators';
+import {
+  formatUzPhone,
+  buildCustomerEmail,
+  buildRoleAccountEmail,
+  buildCustomerAuthCandidateEmails,
+  OU_EMAIL_DOMAIN,
+} from '../utils/validators';
 import toast from 'react-hot-toast';
 
 interface LoginModalProps {
@@ -107,13 +113,10 @@ const LoginModal: React.FC<LoginModalProps> = ({ onClose, onOpenRegister }) => {
         const enteredUser = email.trim().toLowerCase();
         const enteredPass = password.trim();
 
-        const adminUsername = (adminSettings.username || 'admin').toLowerCase();
-        const adminEmail = (adminSettings.email || 'osonuzun@gmail.com').toLowerCase();
-        const adminPass = adminSettings.password || 'min1';
+        const adminUsername = (adminSettings.username || 'min1').trim().toLowerCase();
+        const adminPass = (adminSettings.password || 'min1').trim();
 
-        const isAdminMatch =
-          (enteredUser === 'min1' || enteredUser === 'osonuzun' || enteredUser === adminUsername || enteredUser === adminEmail || enteredUser === 'admin' || enteredUser === 'admin3') &&
-          (enteredPass === 'min1' || enteredPass === adminPass || enteredPass === 'admin' || enteredPass === 'admin3' || (adminSettings.deletePin && enteredPass === adminSettings.deletePin.trim()));
+        const isAdminMatch = enteredUser === adminUsername && enteredPass === adminPass;
 
         if (isAdminMatch) {
           localStorage.removeItem('subAdminSession');
@@ -129,37 +132,20 @@ const LoginModal: React.FC<LoginModalProps> = ({ onClose, onOpenRegister }) => {
           } catch {
             // Bypass if offline/registered already
           }
-          toast.success("Bosh admin tizimiga kirdingiz! 🛡️");
+          toast.success("Bosh Administrator tizimiga kirdingiz! 🛡️");
           navigate('/adminpage');
           onClose();
           return;
         }
 
-        // 2. Check Sub-Admin
-        let subAdmin = await authenticateSubAdmin(email, password);
-        if (!subAdmin && (enteredUser === 'min2' && (enteredPass === 'min2' || enteredPass === 'subadmin'))) {
-          subAdmin = {
-            id: 'min2_subadmin',
-            name: 'Yordamchi Admin (min2)',
-            username: 'min2',
-            password: 'min2',
-            phone: '+998 90 000 00 02',
-            permissions: {
-              addStore: true,
-              addProduct: true,
-              manageOrders: true,
-              manageUsers: true,
-              manageReceipts: true,
-              manageChats: true,
-              viewRatings: true,
-              manageSettings: false,
-            }
-          };
-        }
+        // 2. Check Sub-Admin (only real Firestore sub_admins)
+        const subAdmin = await authenticateSubAdmin(email, password);
 
         if (subAdmin) {
           localStorage.setItem('subAdminSession', JSON.stringify(subAdmin));
-          const subAuthEmail = 'subadmin_min2@online-market.uz';
+          const subAuthEmail = subAdmin.email && subAdmin.email.endsWith(`@${OU_EMAIL_DOMAIN}`)
+            ? subAdmin.email
+            : buildRoleAccountEmail('subadmin', subAdmin.username);
           const subAuthPass = 'subadmin123';
           try {
             await registerUser(subAuthEmail, subAuthPass, subAdmin.name || 'Yordamchi Admin');
@@ -215,7 +201,7 @@ const LoginModal: React.FC<LoginModalProps> = ({ onClose, onOpenRegister }) => {
         return;
       }
 
-      // If not courier or store, check if input is phone number and normalize to email if needed
+      // If not courier or store, check if input is phone number and normalize to @ou.uz email if needed
       let targetEmail = loginEmail.trim();
       let cleanDigits = targetEmail.replace(/\D/g, '');
       if (!targetEmail.includes('@')) {
@@ -223,7 +209,7 @@ const LoginModal: React.FC<LoginModalProps> = ({ onClose, onOpenRegister }) => {
           cleanDigits = '998' + cleanDigits;
         }
         if (cleanDigits.length === 12) {
-          targetEmail = `${cleanDigits}@online-market.uz`;
+          targetEmail = buildCustomerEmail(cleanDigits);
         }
       }
 
@@ -282,10 +268,8 @@ const LoginModal: React.FC<LoginModalProps> = ({ onClose, onOpenRegister }) => {
       let user: any = null;
       const emailsToTry: string[] = Array.from(new Set([
         targetEmail,
-        userProfile?.email,
-        cleanDigits ? `${cleanDigits}@online-market.uz` : null,
-        cleanDigits && cleanDigits.length === 12 ? `${cleanDigits.slice(3)}@online-market.uz` : null,
-      ].filter(Boolean) as string[]));
+        ...buildCustomerAuthCandidateEmails(cleanDigits, userProfile?.email),
+      ].filter(Boolean)));
 
       for (const m of emailsToTry) {
         try {
@@ -298,7 +282,10 @@ const LoginModal: React.FC<LoginModalProps> = ({ onClose, onOpenRegister }) => {
 
       // If user profile is verified in the system but Firebase Auth was missing or failed:
       if (!user && userProfile) {
-        const authEmail = userProfile.email || targetEmail;
+        const authEmail =
+          userProfile.email && userProfile.email.endsWith(`@${OU_EMAIL_DOMAIN}`)
+            ? userProfile.email
+            : targetEmail;
         try {
           user = await registerUser(authEmail, loginPassword, `${userProfile.firstName} ${userProfile.lastName}`.trim());
         } catch (regErr: any) {
@@ -322,8 +309,13 @@ const LoginModal: React.FC<LoginModalProps> = ({ onClose, onOpenRegister }) => {
       }
 
       if (user) {
+        const preferredEmail =
+          userProfile?.email && userProfile.email.endsWith(`@${OU_EMAIL_DOMAIN}`)
+            ? userProfile.email
+            : targetEmail;
+
         const syncedProfile = await ensureUserDocOnAuth(user, {
-          email: targetEmail,
+          email: preferredEmail,
           cleanPhone: cleanDigits,
           password: loginPassword,
         });
@@ -335,9 +327,14 @@ const LoginModal: React.FC<LoginModalProps> = ({ onClose, onOpenRegister }) => {
           return;
         }
 
-        // Always sync password and details in user profile
+        // Always sync password and uniform @ou.uz email in user profile
         if (userProfile && userProfile.uid) {
-          updateUserProfile(userProfile.uid, { password: loginPassword, email: targetEmail, cleanPhone: cleanDigits, role: syncedProfile.role }).catch(err => console.error("Profile sync err:", err));
+          updateUserProfile(userProfile.uid, {
+            password: loginPassword,
+            email: preferredEmail,
+            cleanPhone: cleanDigits,
+            role: syncedProfile.role,
+          }).catch(err => console.error("Profile sync err:", err));
         }
 
         toast.success('Xush kelibsiz! 🎉');

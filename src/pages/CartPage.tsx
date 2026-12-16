@@ -1019,13 +1019,13 @@ const CartPage: React.FC = () => {
       width: '100%',
       maxWidth: 480,
       margin: '0 auto',
-      minHeight: '100vh',
+      minHeight: '100dvh',
       background: 'var(--bg-base)',
       display: 'flex',
       flexDirection: 'column',
       position: 'relative',
       boxShadow: '0 0 30px rgba(0,0,0,0.06)',
-      paddingBottom: 88,
+      paddingBottom: 'calc(88px + env(safe-area-inset-bottom, 0px))',
       boxSizing: 'border-box'
     }}>
       {/* 1. ENG TUPADA SAVAT VA ADMIN BILAN CHAT */}
@@ -1037,7 +1037,7 @@ const CartPage: React.FC = () => {
         backdropFilter: 'blur(12px)',
         WebkitBackdropFilter: 'blur(12px)',
         borderBottom: '1px solid var(--border-subtle)',
-        padding: '12px 16px',
+        padding: 'calc(12px + env(safe-area-inset-top, 0px)) 16px 12px 16px',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
@@ -2336,20 +2336,22 @@ const CartPage: React.FC = () => {
       <div style={{
         position: 'fixed',
         bottom: 0,
-        left: '50%',
-        transform: 'translateX(-50%)',
+        left: 0,
+        right: 0,
+        margin: '0 auto',
         width: '100%',
         maxWidth: 480,
-        background: 'var(--bg-card)',
+        background: 'rgba(255, 255, 255, 0.96)',
         backdropFilter: 'blur(16px)',
         WebkitBackdropFilter: 'blur(16px)',
         borderTop: '1px solid var(--border-subtle)',
         boxShadow: '0 -4px 20px rgba(0, 0, 0, 0.08)',
-        zIndex: 1000,
+        zIndex: 1100,
         display: 'grid',
         gridTemplateColumns: '1fr 1fr 1fr 1fr',
         padding: '6px 6px calc(8px + env(safe-area-inset-bottom, 0px)) 6px',
-        gap: 4
+        gap: 4,
+        boxSizing: 'border-box'
       }}>
         {/* 1. Asosiy */}
         <button

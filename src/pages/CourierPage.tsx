@@ -1055,13 +1055,13 @@ const CourierPage: React.FC = () => {
   if (!session) return null;
 
   return (
-    <div style={{ minHeight: '100vh', background: '#f8fafc', color: '#0f172a', paddingBottom: 80, fontFamily: 'Outfit, sans-serif' }}>
+    <div style={{ minHeight: '100dvh', background: '#f8fafc', color: '#0f172a', paddingBottom: 'calc(80px + env(safe-area-inset-bottom, 0px))', fontFamily: 'Outfit, sans-serif' }}>
       
       {/* 30-Second New Order Audio Alert Banner */}
       {newOrderAlert && (
         <div style={{
           position: 'fixed',
-          top: 10,
+          top: 'calc(10px + env(safe-area-inset-top, 0px))',
           left: '50%',
           transform: 'translateX(-50%)',
           width: 'calc(100% - 20px)',
@@ -1147,8 +1147,9 @@ const CourierPage: React.FC = () => {
         position: 'sticky', top: 0, zIndex: 100,
         background: 'rgba(255, 255, 255, 0.95)',
         backdropFilter: 'blur(16px)',
+        WebkitBackdropFilter: 'blur(16px)',
         borderBottom: '1px solid #e2e8f0',
-        padding: '10px 14px',
+        padding: 'calc(10px + env(safe-area-inset-top, 0px)) 14px 10px 14px',
         boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -2696,18 +2697,21 @@ const CourierPage: React.FC = () => {
       <nav style={{
         position: 'fixed',
         bottom: 0,
-        left: '50%',
-        transform: 'translateX(-50%)',
+        left: 0,
+        right: 0,
+        margin: '0 auto',
         width: '100%',
         maxWidth: 480,
-        height: 64,
+        minHeight: 'calc(64px + env(safe-area-inset-bottom, 0px))',
+        paddingBottom: 'env(safe-area-inset-bottom, 0px)',
         background: '#ffffff',
         borderTop: '1px solid #cbd5e1',
         display: 'grid',
         gridTemplateColumns: 'repeat(4, 1fr)',
         alignItems: 'center',
-        zIndex: 900,
+        zIndex: 1100,
         boxShadow: '0 -4px 16px rgba(0,0,0,0.06)',
+        boxSizing: 'border-box',
       }}>
         {/* 1. Buyurtmalar */}
         <button

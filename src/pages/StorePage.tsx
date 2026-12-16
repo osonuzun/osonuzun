@@ -846,13 +846,13 @@ const StorePage: React.FC = () => {
   };
 
   return (
-    <div style={{ minHeight: '100vh', background: '#ffffff', color: '#0f172a', fontFamily: 'system-ui, -apple-system, sans-serif', display: 'flex', flexDirection: 'column', position: 'relative', paddingBottom: 30 }}>
+    <div style={{ minHeight: '100dvh', background: '#ffffff', color: '#0f172a', fontFamily: 'system-ui, -apple-system, sans-serif', display: 'flex', flexDirection: 'column', position: 'relative', paddingBottom: 'calc(30px + env(safe-area-inset-bottom, 0px))' }}>
       
       {/* 30-Second Audio Notification Alert for Store */}
       {newOrderAlert && (
         <div style={{
           position: 'fixed',
-          top: 12,
+          top: 'calc(12px + env(safe-area-inset-top, 0px))',
           left: '50%',
           transform: 'translateX(-50%)',
           width: 'calc(100% - 24px)',
@@ -936,7 +936,7 @@ const StorePage: React.FC = () => {
       )}
 
       {/* HEADER SECTION */}
-        <div style={{ background: '#ffffff', borderBottom: '1px solid #e2e8f0', padding: '12px 16px', position: 'sticky', top: 0, zIndex: 50, boxShadow: '0 2px 10px rgba(0,0,0,0.04)' }}>
+        <div style={{ background: '#ffffff', borderBottom: '1px solid #e2e8f0', padding: 'calc(12px + env(safe-area-inset-top, 0px)) 16px 12px 16px', position: 'sticky', top: 0, zIndex: 50, boxShadow: '0 2px 10px rgba(0,0,0,0.04)' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
             
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>

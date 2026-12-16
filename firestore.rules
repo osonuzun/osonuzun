@@ -13,9 +13,7 @@ service cloud.firestore {
     function isAdmin() {
       return isSignedIn() && (
         request.auth.token.email == 'osonuzun@gmail.com' ||
-        request.auth.token.email == 'admin@gmail.com' ||
-        request.auth.token.email == 'azizbekf19@gmail.com' ||
-        request.auth.token.email == 'uzunmarket@gmail.com'
+        request.auth.token.email == 'osonuzun@ou.uz'
       );
     }
 

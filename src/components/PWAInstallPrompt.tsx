@@ -131,7 +131,7 @@ export const PWAInstallPrompt: React.FC = () => {
           onTouchEnd={handleTouchEnd}
           style={{
             position: 'fixed',
-            top: '16px',
+            top: 'calc(16px + env(safe-area-inset-top, 0px))',
             left: '50%',
             transform: `translateX(calc(-50% + ${swipeOffset}px))`,
             opacity: Math.max(0, 1 - Math.abs(swipeOffset) / 200),

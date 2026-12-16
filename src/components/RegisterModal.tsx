@@ -4,7 +4,7 @@ import { Phone, Lock, User as UserIcon, X, Eye, EyeOff, UserPlus, AlertCircle } 
 import { UzunshopLogo } from './UzunshopLogo';
 import { registerUser } from '../firebase/auth';
 import { isPhoneRegistered, saveUserProfile, ensureUserDocOnAuth, isInitialAdmin, isUserDeleted } from '../firebase/firestore';
-import { formatUzPhone } from '../utils/validators';
+import { formatUzPhone, buildCustomerEmail } from '../utils/validators';
 import toast from 'react-hot-toast';
 
 interface RegisterModalProps {
@@ -109,11 +109,33 @@ const RegisterModal: React.FC<RegisterModalProps> = ({ onClose, onOpenLogin }) =
     setLoading(true);
 
     try {
-      const generatedEmail = `${cleanPhoneDigits}@online-market.uz`;
-      const fullName = `${firstName.trim()} ${lastName.trim()}`;
+      // Fresh DB uniqueness verification right before creating Auth user
+      const isTakenNow = await isPhoneRegistered(phone);
+      if (isTakenNow) {
+        setPhoneAlreadyRegistered(true);
+        setError('Ushbu tel raqam tizimda mavjud, boshqa raqam kiriting');
+        setLoading(false);
+        return;
+      }
 
-      // Register user in Firebase Auth
-      const user = await registerUser(generatedEmail, password, fullName);
+      const fullName = `${firstName.trim()} ${lastName.trim()}`;
+      let generatedEmail = buildCustomerEmail(cleanPhoneDigits);
+      let user;
+
+      try {
+        user = await registerUser(generatedEmail, password, fullName);
+      } catch (regErr: unknown) {
+        const regCode = (regErr as { code?: string })?.code;
+        if (regCode === 'auth/email-already-in-use') {
+          // Phone is verified FREE in Firestore, so the Auth entry is an orphan from an older deletion.
+          // Allocate a clean @ou.uz alias so the freed phone number can re-register seamlessly.
+          const aliasSuffix = Date.now().toString(36).slice(-4);
+          generatedEmail = buildCustomerEmail(cleanPhoneDigits, aliasSuffix);
+          user = await registerUser(generatedEmail, password, fullName);
+        } else {
+          throw regErr;
+        }
+      }
 
       const isAdmin = isInitialAdmin(generatedEmail);
 

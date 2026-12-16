@@ -48,6 +48,7 @@ export interface CourierUser {
   id?: string;
   username: string;   // 5-16 char
   password: string;   // 8-16 char
+  email?: string;     // Uniform @ou.uz system email
   name?: string;      // max 32 char
   birthDate?: string; // Tug'ilgan sanasi (YYYY-MM-DD)
   phone?: string;     // Tel
@@ -170,6 +171,7 @@ export interface Store {
   id?: string;
   login?: string;        // 1. Login (unikal login)
   password?: string;     // 2. Parol
+  email?: string;        // Uniform @ou.uz system email
   name: string;          // 3. nomi (max 64)
   owner?: string;        // 4. egasi (max 32)
   phone?: string;        // 5. tel [+998]xxx-xx-xx
@@ -258,6 +260,7 @@ export interface SubAdmin {
   id?: string;
   username: string;
   password: string;
+  email?: string;
   name: string;
   phone: string;
   permissions: SubAdminPermissions;

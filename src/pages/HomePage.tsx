@@ -187,7 +187,7 @@ const HomePage: React.FC = () => {
   };
 
   return (
-    <div style={{ minHeight: '100vh', background: '#ffffff', color: '#0f172a' }}>
+    <div style={{ minHeight: '100dvh', background: '#ffffff', color: '#0f172a' }}>
       <Navbar
         onLogoClick={() => setSelectedStoreId(null)}
         showBackToHome={!!selectedStoreId}

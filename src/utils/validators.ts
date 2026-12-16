@@ -385,3 +385,60 @@ export const formatHoursString = (hoursStr?: string): string => {
 
   return str;
 };
+
+// ============ UNIFORM @ou.uz ACCOUNT EMAIL HELPERS ============
+export const OU_EMAIL_DOMAIN = 'ou.uz';
+export const LEGACY_EMAIL_DOMAIN = 'online-market.uz';
+
+export const sanitizeEmailLocalPart = (value: string): string => {
+  return (value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '_')
+    .replace(/^[_.-]+|[_.-]+$/g, '')
+    .slice(0, 64);
+};
+
+export const normalizeUzPhone12 = (phone: string): string => {
+  const digits = (phone || '').replace(/\D/g, '');
+  if (digits.length === 9) return `998${digits}`;
+  return digits;
+};
+
+export const buildCustomerEmail = (phoneOrDigits: string, suffix?: string): string => {
+  const std12 = normalizeUzPhone12(phoneOrDigits);
+  const base = std12 || sanitizeEmailLocalPart(phoneOrDigits) || 'user';
+  const cleanSuffix = suffix ? `.${sanitizeEmailLocalPart(suffix)}` : '';
+  return `${base}${cleanSuffix}@${OU_EMAIL_DOMAIN}`;
+};
+
+export const buildLegacyCustomerEmail = (phoneOrDigits: string): string => {
+  const std12 = normalizeUzPhone12(phoneOrDigits);
+  const base = std12 || sanitizeEmailLocalPart(phoneOrDigits) || 'user';
+  return `${base}@${LEGACY_EMAIL_DOMAIN}`;
+};
+
+export const buildRoleAccountEmail = (
+  prefix: 'subadmin' | 'courier' | 'store' | 'admin',
+  identifier: string
+): string => {
+  const cleanId = sanitizeEmailLocalPart(identifier) || 'account';
+  return `${prefix}_${cleanId}@${OU_EMAIL_DOMAIN}`;
+};
+
+export const buildCustomerAuthCandidateEmails = (
+  phoneOrDigits?: string,
+  storedEmail?: string | null
+): string[] => {
+  const std12 = normalizeUzPhone12(phoneOrDigits || '');
+  const last9 = std12.length >= 9 ? std12.slice(-9) : '';
+  const candidates = [
+    storedEmail ? storedEmail.trim().toLowerCase() : null,
+    std12 ? `${std12}@${OU_EMAIL_DOMAIN}` : null,
+    std12 ? `${std12}@${LEGACY_EMAIL_DOMAIN}` : null,
+    last9 ? `${last9}@${OU_EMAIL_DOMAIN}` : null,
+    last9 ? `${last9}@${LEGACY_EMAIL_DOMAIN}` : null,
+  ].filter((v): v is string => Boolean(v && v.includes('@')));
+  return Array.from(new Set(candidates));
+};
+

@@ -9,6 +9,15 @@ import {
   getDoc,
 } from 'firebase/firestore';
 import { db } from './config';
+import { isInitialAdmin } from './firestore';
+import { deleteAccountsBatchFromAuthServer, DeleteAuthAccountRequest } from '../services/accountAdminApi';
+import {
+  buildCustomerAuthCandidateEmails,
+  buildRoleAccountEmail,
+  LEGACY_EMAIL_DOMAIN,
+  OU_EMAIL_DOMAIN,
+  sanitizeEmailLocalPart,
+} from '../utils/validators';
 
 export type PurgeOptionKey =
   | 'orders'
@@ -295,20 +304,78 @@ export const executeSystemPurge = async (
           deletedCounts.ratings = deletedCounts.orders;
         }
       } else if (key === 'users') {
-        onProgress?.('Mijoz profillari tozalanmoqda...', basePct);
+        onProgress?.('Mijoz profillari va Auth hisoblari tozalanmoqda...', basePct);
         const snap = await getDocs(collection(db, 'users'));
-        const refs = snap.docs.map((d) => d.ref);
+        const customerDocs = snap.docs.filter((d) => {
+          const data = d.data();
+          const docEmail = String(data?.email || '').trim().toLowerCase();
+          return !(data?.role === 'admin' || isInitialAdmin(docEmail) || docEmail === 'admin@admin.com');
+        });
+        const authTargets: DeleteAuthAccountRequest[] = customerDocs.map((d) => {
+          const data = d.data();
+          return {
+            uid: d.id,
+            emails: buildCustomerAuthCandidateEmails(data?.cleanPhone || data?.phone || '', data?.email),
+            passwords: [data?.password, data?.oldPassword].filter(
+              (p): p is string => typeof p === 'string' && p.trim().length >= 6
+            ),
+          };
+        });
+        await deleteAccountsBatchFromAuthServer(authTargets);
+        const refs = customerDocs.map((d) => d.ref);
         await batchDeleteDocs(refs);
+        try {
+          localStorage.setItem('customerProfiles', '[]');
+          localStorage.setItem('registeredPhones', '[]');
+        } catch {
+          // ignore
+        }
         deletedCounts.users = refs.length;
       } else if (key === 'couriers') {
         onProgress?.('Kuryer akkauntlari tozalanmoqda...', basePct);
         const snap = await getDocs(collection(db, 'courierUsers'));
+        const authTargets: DeleteAuthAccountRequest[] = snap.docs.map((d) => {
+          const data = d.data();
+          const uname = sanitizeEmailLocalPart(data?.username || '');
+          return {
+            emails: Array.from(
+              new Set(
+                [
+                  data?.email,
+                  uname ? buildRoleAccountEmail('courier', uname) : null,
+                  uname ? `${uname}@${OU_EMAIL_DOMAIN}` : null,
+                  uname ? `${uname}@${LEGACY_EMAIL_DOMAIN}` : null,
+                ].filter((v): v is string => Boolean(v && v.includes('@')))
+              )
+            ),
+            passwords: [data?.password].filter((p): p is string => typeof p === 'string' && p.trim().length >= 6),
+          };
+        });
+        await deleteAccountsBatchFromAuthServer(authTargets);
         const refs = snap.docs.map((d) => d.ref);
         await batchDeleteDocs(refs);
         deletedCounts.couriers = refs.length;
       } else if (key === 'stores') {
         onProgress?.("Do'konlar tozalanmoqda...", basePct);
         const snap = await getDocs(collection(db, 'stores'));
+        const authTargets: DeleteAuthAccountRequest[] = snap.docs.map((d) => {
+          const data = d.data();
+          const cleanLogin = sanitizeEmailLocalPart(data?.login || '');
+          return {
+            emails: Array.from(
+              new Set(
+                [
+                  data?.email,
+                  cleanLogin ? buildRoleAccountEmail('store', cleanLogin) : null,
+                  cleanLogin ? `${cleanLogin}@${OU_EMAIL_DOMAIN}` : null,
+                  cleanLogin ? `${cleanLogin}@${LEGACY_EMAIL_DOMAIN}` : null,
+                ].filter((v): v is string => Boolean(v && v.includes('@')))
+              )
+            ),
+            passwords: [data?.password].filter((p): p is string => typeof p === 'string' && p.trim().length >= 6),
+          };
+        });
+        await deleteAccountsBatchFromAuthServer(authTargets);
         const refs = snap.docs.map((d) => d.ref);
         await batchDeleteDocs(refs);
         deletedCounts.stores = refs.length;
@@ -347,6 +414,26 @@ export const executeSystemPurge = async (
       } else if (key === 'sub_admins') {
         onProgress?.('Yordamchi adminlar tozalanmoqda...', basePct);
         const snap = await getDocs(collection(db, 'sub_admins'));
+        const authTargets: DeleteAuthAccountRequest[] = snap.docs.map((d) => {
+          const data = d.data();
+          const uname = sanitizeEmailLocalPart(data?.username || '');
+          return {
+            emails: Array.from(
+              new Set(
+                [
+                  data?.email,
+                  uname ? buildRoleAccountEmail('subadmin', uname) : null,
+                  uname ? `subadmin_${uname}@${LEGACY_EMAIL_DOMAIN}` : null,
+                  uname ? `${uname}@${OU_EMAIL_DOMAIN}` : null,
+                ].filter((v): v is string => Boolean(v && v.includes('@')))
+              )
+            ),
+            passwords: [data?.password, 'subadmin123'].filter(
+              (p): p is string => typeof p === 'string' && p.trim().length >= 6
+            ),
+          };
+        });
+        await deleteAccountsBatchFromAuthServer(authTargets);
         const refs = snap.docs.map((d) => d.ref);
         await batchDeleteDocs(refs);
         deletedCounts.sub_admins = refs.length;

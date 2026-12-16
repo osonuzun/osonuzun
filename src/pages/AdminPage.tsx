@@ -3913,11 +3913,11 @@ const AdminPage: React.FC = () => {
 
   /* ---- Admin Settings ---- */
   const [adminSettings, setAdminSettings] = useState<AdminSettings | null>(null);
-  const [settingUsername, setSettingUsername] = useState('admin');
-  const [settingPassword, setSettingPassword] = useState('admin');
-  const [settingPhone, setSettingPhone] = useState('+998 90 123 45 67');
+  const [settingUsername, setSettingUsername] = useState('min1');
+  const [settingPassword, setSettingPassword] = useState('min1');
+  const [settingPhone, setSettingPhone] = useState('+998 90 108 35 50');
   const [settingName, setSettingName] = useState('Bosh Administrator');
-  const [settingDeletePin, setSettingDeletePin] = useState('admin');
+  const [settingDeletePin, setSettingDeletePin] = useState('min1');
   const [settingDeliveryFee, setSettingDeliveryFee] = useState<string>('15000');
   const [settingDefaultCommission, setSettingDefaultCommission] = useState<string>('10');
   const [settingCourierCommission, setSettingCourierCommission] = useState<string>('0');
@@ -4195,14 +4195,12 @@ const AdminPage: React.FC = () => {
   const handleDeleteCustomer = async () => {
     if (!selectedCustomer) return;
     
-    // Check Admin password
+    // Check active Admin / Sub-Admin password
     const validPasswords = [
       settingPassword?.trim(),
       adminSettings?.password?.trim(),
       adminSettings?.deletePin?.trim(),
       settingDeletePin?.trim(),
-      'min1',
-      'admin',
       subAdminSession?.password?.trim()
     ].filter(Boolean) as string[];
 
@@ -4214,7 +4212,12 @@ const AdminPage: React.FC = () => {
 
     setSavingCustomer(true);
     try {
-      await deleteUserProfile(selectedCustomer.uid, selectedCustomer.cleanPhone, selectedCustomer.email);
+      await deleteUserProfile(
+        selectedCustomer.uid,
+        selectedCustomer.cleanPhone,
+        selectedCustomer.email,
+        selectedCustomer.password
+      );
       toast.success(`"${selectedCustomer.firstName} ${selectedCustomer.lastName}" tizimdan butunlay o'chirildi va telefon raqami ozod qilindi! ✅`);
       setShowCustomerDeleteConfirm(false);
       setSelectedCustomer(null);
@@ -4298,11 +4301,17 @@ const AdminPage: React.FC = () => {
 
     setSavingCustomer(true);
     try {
+      const std12 = cleanP.length === 9 ? `998${cleanP}` : cleanP;
+      const normalizedEmail =
+        selectedCustomer.cleanPhone === std12 && selectedCustomer.email?.endsWith('@ou.uz')
+          ? selectedCustomer.email
+          : `${std12}@ou.uz`;
       const updateData: Partial<UserProfile> = {
         firstName: fName,
         lastName: lName,
         phone: pVal,
-        cleanPhone: cleanP,
+        cleanPhone: std12,
+        email: normalizedEmail,
       };
       if (editPassword.trim()) {
         updateData.password = editPassword.trim();
@@ -4987,12 +4996,14 @@ const AdminPage: React.FC = () => {
 
   const handleConfirmDeleteWithPassword = async (password: string) => {
     const validPasswords = [
-      'admin', 'admin123', '123456', 'admin2024', 'recaso', 'recaso123', '7777', '0000',
-      (adminSettings?.password || '').trim().toLowerCase(),
-      (settingPassword || '').trim().toLowerCase()
+      (adminSettings?.password || '').trim(),
+      (settingPassword || '').trim(),
+      (adminSettings?.deletePin || '').trim(),
+      (settingDeletePin || '').trim(),
+      (subAdminSession?.password || '').trim()
     ].filter(Boolean);
 
-    if (!validPasswords.includes(password.trim().toLowerCase())) {
+    if (!validPasswords.includes(password.trim())) {
       toast.error('❌ Admin paroli noto\'g\'ri kiritildi!');
       throw new Error('Invalid admin password');
     }
@@ -5028,13 +5039,14 @@ const AdminPage: React.FC = () => {
     if (!targetOrderForAction || !targetOrderForAction.id || !orderActionType) return;
 
     const validPasswords = [
-      'admin', 'admin123', '123456', 'admin2024', 'recaso', 'recaso123', '7777', '0000',
-      (adminSettings?.password || '').trim().toLowerCase(),
-      (settingPassword || '').trim().toLowerCase(),
-      (subAdminSession?.password || '').trim().toLowerCase()
+      (adminSettings?.password || '').trim(),
+      (settingPassword || '').trim(),
+      (adminSettings?.deletePin || '').trim(),
+      (settingDeletePin || '').trim(),
+      (subAdminSession?.password || '').trim()
     ].filter(Boolean);
 
-    if (!validPasswords.includes(orderActionPasswordInput.trim().toLowerCase())) {
+    if (!validPasswords.includes(orderActionPasswordInput.trim())) {
       toast.error("❌ Admin paroli noto'g'ri kiritildi!");
       return;
     }

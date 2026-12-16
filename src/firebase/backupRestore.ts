@@ -193,13 +193,13 @@ export const importFullDatabaseBackup = async (
     const adminSnap = await getDoc(doc(db, 'settings', 'admin_credentials'));
     if (!adminSnap.exists()) {
       await setDoc(doc(db, 'settings', 'admin_credentials'), {
-        username: 'admin3',
-        password: 'admin3',
-        phone: '+998 90 123 45 67',
+        username: 'min1',
+        password: 'min1',
+        phone: '+998 90 108 35 50',
         name: 'Bosh Administrator',
-        email: 'azizbekf19@gmail.com',
-        deletePin: 'admin3',
-        deliveryFee: 15000,
+        email: 'osonuzun@gmail.com',
+        deletePin: 'min1',
+        deliveryFee: 5000,
         allowCash: true,
         allowCard: true,
         updatedAt: serverTimestamp(),
@@ -228,13 +228,13 @@ export const initializeEmptyDatabase = async (): Promise<void> => {
     const adminSnap = await getDoc(doc(db, 'settings', 'admin_credentials'));
     if (!adminSnap.exists()) {
       await setDoc(doc(db, 'settings', 'admin_credentials'), {
-        username: 'admin3',
-        password: 'admin3',
-        phone: '+998 90 123 45 67',
+        username: 'min1',
+        password: 'min1',
+        phone: '+998 90 108 35 50',
         name: 'Bosh Administrator',
-        email: 'azizbekf19@gmail.com',
-        deletePin: 'admin3',
-        deliveryFee: 15000,
+        email: 'osonuzun@gmail.com',
+        deletePin: 'min1',
+        deliveryFee: 5000,
         allowCash: true,
         allowCard: true,
         updatedAt: serverTimestamp(),

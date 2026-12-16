@@ -168,15 +168,12 @@ export const SystemPurgeCard: React.FC<SystemPurgeCardProps> = ({
       return;
     }
 
-    // Yaroqli admin parollari
+    // Faqat faol admin / yordamchi admin parollari
     const validPasswords = [
       settingPassword?.trim(),
       adminSettings?.password?.trim(),
       adminSettings?.deletePin?.trim(),
       settingDeletePin?.trim(),
-      'admin3',
-      'admin',
-      'min1',
       subAdminPassword?.trim(),
     ].filter(Boolean) as string[];
 

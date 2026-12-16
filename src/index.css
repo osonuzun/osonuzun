@@ -79,6 +79,7 @@ body {
   background-color: var(--bg-base);
   color: var(--text-primary);
   min-height: 100vh;
+  min-height: 100dvh;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -101,6 +102,7 @@ body {
    ============================================ */
 .mobile-app-shell {
   min-height: 100vh;
+  min-height: 100dvh;
   background-color: #0b0f19;
   background-image: 
     radial-gradient(at 10% 10%, rgba(14, 165, 233, 0.18) 0px, transparent 50%),
@@ -115,6 +117,7 @@ body {
   width: 100%;
   max-width: 480px;
   min-height: 100vh;
+  min-height: 100dvh;
   background-color: var(--bg-base);
   color: var(--text-primary);
   position: relative;
@@ -668,7 +671,8 @@ body {
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
   border-bottom: 1px solid var(--border-subtle);
-  height: 64px;
+  min-height: calc(64px + env(safe-area-inset-top, 0px));
+  padding-top: env(safe-area-inset-top, 0px);
   display: flex;
   align-items: center;
 }
@@ -679,6 +683,7 @@ body {
   justify-content: space-between;
   width: 100%;
   max-width: 100%;
+  min-height: 64px;
   margin: 0 auto;
   padding: 0 16px;
 }
@@ -893,7 +898,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(16px + env(safe-area-inset-bottom, 0px)) 16px;
   animation: fadeIn 0.2s ease;
   overflow-y: auto;
 }
@@ -1588,9 +1593,10 @@ body {
   top: 0;
   left: 0;
   height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
-  padding: 16px 10px;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 10px calc(16px + env(safe-area-inset-bottom, 0px)) 10px;
   z-index: 50;
   transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1);
   overflow-y: auto;
@@ -1622,7 +1628,7 @@ body {
 
 .admin-sidebar-reopen-floating {
   position: fixed;
-  top: 16px;
+  top: calc(16px + env(safe-area-inset-top, 0px));
   left: 16px;
   z-index: 100;
   background: #151d2a;
@@ -1698,15 +1704,16 @@ body {
 
 .admin-main {
   margin-left: 260px;
-  padding: 32px;
+  padding: calc(32px + env(safe-area-inset-top, 0px)) 32px 32px 32px;
   min-height: 100vh;
+  min-height: 100dvh;
   background: #0b0f19;
   transition: margin-left 0.3s cubic-bezier(0.16, 1, 0.3, 1), padding-top 0.3s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .admin-layout.sidebar-collapsed .admin-main {
   margin-left: 0;
-  padding-top: 76px;
+  padding-top: calc(76px + env(safe-area-inset-top, 0px));
 }
 
 .admin-header {
@@ -1910,6 +1917,7 @@ body {
    ============================================ */
 .userpage {
   min-height: 100vh;
+  min-height: 100dvh;
   background: var(--bg-base);
 }
 
@@ -2137,6 +2145,7 @@ body {
 
   .admin-main {
     margin-left: 0;
+    padding-top: calc(72px + env(safe-area-inset-top, 0px));
   }
 
   .products-grid {
